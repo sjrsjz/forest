@@ -154,10 +154,6 @@ impl Package {
                 old.path
             );
         }
-        ensure!(
-            self.manifest.configs.len() == current.configs.len(),
-            "configuration declaration changes require an explicit design decision"
-        );
         for old in &current.configs {
             let new = self
                 .manifest

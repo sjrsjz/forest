@@ -178,7 +178,7 @@ impl Core {
         } else {
             result
         };
-        started.request.outcome.settle(result);
+        started.request.settle(result);
     }
     pub(crate) fn reject_old_queue(&self, instance: &Instance, error: &DispatchError) {
         let mut directory = self.directory.lock().unwrap();
@@ -189,7 +189,7 @@ impl Core {
         };
         for inbox in live.interfaces.values_mut() {
             for request in inbox.queue.drain(..) {
-                request.outcome.settle(Err(error.clone()));
+                request.settle(Err(error.clone()));
             }
         }
     }

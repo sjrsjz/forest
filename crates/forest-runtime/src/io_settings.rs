@@ -75,7 +75,7 @@ impl IoSettings {
         };
         if existing {
             config
-                .update_defaults(&object, [key.declare(&IoLimits::default())?])
+                .update_declarations(&object, [key.declare(&IoLimits::default())?])
                 .await?;
         } else {
             config

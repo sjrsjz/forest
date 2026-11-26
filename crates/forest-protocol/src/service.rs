@@ -25,6 +25,7 @@ pub struct HttpRequest {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
+    #[serde(serialize_with = "serialize_body")]
     pub body: Vec<u8>,
     pub timeout_ms: Option<u64>,
 }
@@ -32,7 +33,13 @@ pub struct HttpRequest {
 pub struct HttpResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
+    #[serde(serialize_with = "serialize_body")]
     pub body: Vec<u8>,
+}
+
+fn serialize_body<S: serde::Serializer>(body: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    // In the ABI, both encodings are a length followed by the bytes.
+    serializer.serialize_bytes(body)
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WebSocketRequest {

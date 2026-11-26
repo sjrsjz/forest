@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { HttpError, request } from './api'
 import type { Phase, Snapshot } from './types'
 import { phaseLabel, time } from './types'
@@ -9,6 +9,7 @@ import ConfigPanel from './components/ConfigPanel.vue'
 import ModuleManagement from './components/ModuleManagement.vue'
 import SplitPane from './components/SplitPane.vue'
 import LogPanel from './components/LogPanel.vue'
+import TaskPanel from './components/TaskPanel.vue'
 
 const session = ref<'checking' | 'out' | 'in'>('checking')
 const password = ref('')
@@ -19,11 +20,32 @@ const connection = ref<'connecting' | 'live' | 'retrying'>('connecting')
 const search = ref('')
 const phase = ref<Phase | ''>('')
 const selected = ref('')
-const tab = ref<'status' | 'graph' | 'config' | 'logs'>('status')
+const tab = ref<'status' | 'graph' | 'config' | 'tasks' | 'logs'>('status')
+const compactViewport = window.matchMedia('(max-width: 760px)')
+const compact = ref(compactViewport.matches)
+const drawer = ref<HTMLDialogElement | null>(null)
+const drawerOpen = ref(false)
 const managementOpen = ref(false)
 const managementIntent = ref<'load' | 'reload' | 'unload'>('load')
 const managementTarget = ref('')
+function openDrawer() {
+  drawer.value?.showModal()
+  drawerOpen.value = true
+}
+function closeDrawer() {
+  drawer.value?.close()
+  drawerOpen.value = false
+}
+function viewportChanged(event: MediaQueryListEvent) {
+  if (!event.matches) closeDrawer()
+  compact.value = event.matches
+}
+function selectObject(object: string) {
+  selected.value = object
+  closeDrawer()
+}
 function manage(intent: 'load' | 'reload' | 'unload') {
+  closeDrawer()
   managementIntent.value = intent
   managementTarget.value = intent === 'load' ? '' : selected.value
   managementOpen.value = true
@@ -109,6 +131,7 @@ async function logout() {
 watch(session, (state, _, cleanup) => {
   if (state !== 'in') {
     snapshot.value = null
+    closeDrawer()
     managementOpen.value = false
     return
   }
@@ -133,7 +156,11 @@ watch(session, (state, _, cleanup) => {
   }
   cleanup(() => source.close())
 })
-onMounted(checkSession)
+onMounted(() => {
+  compactViewport.addEventListener('change', viewportChanged)
+  checkSession()
+})
+onUnmounted(() => compactViewport.removeEventListener('change', viewportChanged))
 </script>
 
 <template>
@@ -167,12 +194,26 @@ onMounted(checkSession)
   </div>
   <div v-else class="console-shell">
     <header class="topbar">
-      <div class="brand">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 3v18M12 8 6 4M12 12l7-5M12 17l-7-5" />
-        </svg>
-        <strong>FOREST</strong>
-        <span class="brand-subtitle">宿主调试台</span>
+      <div class="topbar-leading">
+        <button
+          v-if="compact"
+          class="drawer-toggle"
+          type="button"
+          aria-haspopup="dialog"
+          aria-controls="module-drawer"
+          :aria-expanded="drawerOpen"
+          @click="openDrawer"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+          模块
+        </button>
+        <div class="brand">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3v18M12 8 6 4M12 12l7-5M12 17l-7-5" />
+          </svg>
+          <strong>FOREST</strong>
+          <span class="brand-subtitle">宿主调试台</span>
+        </div>
       </div>
       <div class="topbar-status">
         <span class="connection" :class="connection">
@@ -183,75 +224,97 @@ onMounted(checkSession)
         <button class="text-button" @click="logout">退出</button>
       </div>
     </header>
+    <dialog
+      id="module-drawer"
+      ref="drawer"
+      class="module-drawer"
+      aria-labelledby="module-drawer-title"
+      @click.self="closeDrawer"
+      @close="drawerOpen = drawer?.open ?? false"
+    >
+      <header class="drawer-header">
+        <h2 id="module-drawer-title">模块导航</h2>
+        <button type="button" aria-label="关闭模块导航" autofocus @click="closeDrawer">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+        </button>
+      </header>
+    </dialog>
     <SplitPane
       storage-key="forest.layout.modules"
       label="模块侧栏宽度"
+      :collapsed="compact"
       :initial="230"
       :min="170"
       :max="460"
       :min-main="470"
     >
       <template #side>
-        <aside class="sidebar">
-          <div class="sidebar-search">
-            <input v-model="search" aria-label="搜索模块" placeholder="搜索名称或 Token…" />
-            <select v-model="phase" aria-label="生命周期筛选">
-              <option value="">全部生命周期</option>
-              <option v-for="(label, key) in phaseLabel" :key="key" :value="key">
-                {{ label }}
-              </option>
-            </select>
-            <button class="package-open" @click="manage('load')">本地包</button>
-          </div>
-          <div class="sidebar-objects scroll-area">
-            <div class="sidebar-heading">
-              WASM 模块
-              <span>{{ snapshot?.modules.length ?? 0 }}</span>
+        <Teleport defer to="#module-drawer" :disabled="!compact">
+          <aside class="sidebar">
+            <div class="sidebar-search">
+              <input v-model="search" aria-label="搜索模块" placeholder="搜索名称或 Token…" />
+              <select v-model="phase" aria-label="生命周期筛选">
+                <option value="">全部生命周期</option>
+                <option v-for="(label, key) in phaseLabel" :key="key" :value="key">
+                  {{ label }}
+                </option>
+              </select>
+              <button class="package-open" @click="manage('load')">本地包</button>
             </div>
-            <button
-              v-for="m in modules"
-              :key="m.object"
-              class="object-button"
-              :class="{ selected: selected === m.object }"
-              @click="selected = m.object"
-            >
-              <div>
-                <strong>{{ m.published.name || m.object.split('/').at(-1) }}</strong>
-                <span
-                  class="phase-dot"
-                  :class="m.lifecycle.phase"
-                  :title="phaseLabel[m.lifecycle.phase]"
-                />
+            <div class="sidebar-objects scroll-area">
+              <div class="sidebar-heading">
+                WASM 模块
+                <span>{{ snapshot?.modules.length ?? 0 }}</span>
               </div>
-              <code>{{ m.object }}</code>
-              <small>
-                {{ phaseLabel[m.lifecycle.phase] }}
-                <span>v{{ m.published.version }}</span>
-              </small>
-            </button>
-            <p v-if="snapshot && !modules.length" class="muted inset">没有匹配的模块。</p>
-            <details class="host-list" open>
-              <summary class="sidebar-heading">
-                宿主对象
-                <span>{{ snapshot?.hosts.length ?? 0 }}</span>
-              </summary>
               <button
-                v-for="h in hosts"
-                :key="h.object"
-                class="object-button host-object"
-                :class="{ selected: selected === h.object }"
-                @click="selected = h.object"
+                v-for="m in modules"
+                :key="m.object"
+                class="object-button"
+                :class="{ selected: selected === m.object }"
+                :aria-current="selected === m.object ? 'true' : undefined"
+                @click="selectObject(m.object)"
               >
-                <strong>{{ h.object.split('/').at(-1) }}</strong>
-                <code>{{ h.object }}</code>
-                <small>{{ h.object === '/core/runtime' ? '宿主设置' : '原生接口 / 事件源' }}</small>
+                <div>
+                  <strong>{{ m.published.name || m.object.split('/').at(-1) }}</strong>
+                  <span
+                    class="phase-dot"
+                    :class="m.lifecycle.phase"
+                    :title="phaseLabel[m.lifecycle.phase]"
+                  />
+                </div>
+                <code>{{ m.object }}</code>
+                <small>
+                  {{ phaseLabel[m.lifecycle.phase] }}
+                  <span>v{{ m.published.version }}</span>
+                </small>
               </button>
-            </details>
-          </div>
-          <footer class="sidebar-footer">
-            <span v-if="snapshot">并行推进 {{ snapshot.parallelism }}</span>
-          </footer>
-        </aside>
+              <p v-if="snapshot && !modules.length" class="muted inset">没有匹配的模块。</p>
+              <details class="host-list" open>
+                <summary class="sidebar-heading">
+                  宿主对象
+                  <span>{{ snapshot?.hosts.length ?? 0 }}</span>
+                </summary>
+                <button
+                  v-for="h in hosts"
+                  :key="h.object"
+                  class="object-button host-object"
+                  :class="{ selected: selected === h.object }"
+                  :aria-current="selected === h.object ? 'true' : undefined"
+                  @click="selectObject(h.object)"
+                >
+                  <strong>{{ h.object.split('/').at(-1) }}</strong>
+                  <code>{{ h.object }}</code>
+                  <small>
+                    {{ h.object === '/core/runtime' ? '宿主设置' : '原生接口 / 事件源' }}
+                  </small>
+                </button>
+              </details>
+            </div>
+            <footer class="sidebar-footer">
+              <span v-if="snapshot">并行推进 {{ snapshot.parallelism }}</span>
+            </footer>
+          </aside>
+        </Teleport>
       </template>
       <main class="workspace">
         <template v-if="snapshot">
@@ -282,6 +345,7 @@ onMounted(checkSession)
             <button :class="{ active: tab === 'status' }" @click="tab = 'status'">运行状态</button>
             <button :class="{ active: tab === 'graph' }" @click="tab = 'graph'">依赖关系</button>
             <button :class="{ active: tab === 'config' }" @click="tab = 'config'">配置表</button>
+            <button :class="{ active: tab === 'tasks' }" @click="tab = 'tasks'">在途任务</button>
             <button :class="{ active: tab === 'logs' }" @click="tab = 'logs'">运行日志</button>
             <span class="tabs-tail">
               {{ snapshot.modules.length }} 个模块 · {{ snapshot.hosts.length }} 个宿主对象
@@ -302,6 +366,11 @@ onMounted(checkSession)
             <ConfigPanel
               v-else-if="tab === 'config'"
               :snapshot="snapshot"
+              :selected="selected"
+              @expired="session = 'out'"
+            />
+            <TaskPanel
+              v-else-if="tab === 'tasks'"
               :selected="selected"
               @expired="session = 'out'"
             />

@@ -16,6 +16,9 @@ const multiline = ref(props.control.kind === 'string' && props.control.value.inc
 function add(list: Extract<ConfigForm, { kind: 'list' }>) {
   list.items.push(structuredClone(toRaw(list.template)))
 }
+function addEntry(map: Extract<ConfigForm, { kind: 'map' }>) {
+  map.entries.push(structuredClone(toRaw(map.template)))
+}
 </script>
 
 <template>
@@ -39,6 +42,19 @@ function add(list: Extract<ConfigForm, { kind: 'list' }>) {
       :disabled="disabled"
     />
   </div>
+  <fieldset v-else-if="control.kind === 'map'" class="config-list config-fields" :disabled="disabled">
+    <legend v-if="label && !hideLabel">{{ label }}</legend>
+    <fieldset v-for="(entry, index) in control.entries" :key="index" class="config-map-entry">
+      <div class="config-list-row">
+        <ConfigControl :control="entry.key" label="键" :disabled="disabled" />
+        <button type="button" class="text-button" @click="control.entries.splice(index, 1)">
+          移除
+        </button>
+      </div>
+      <ConfigControl :control="entry.value" label="值" hide-label :disabled="disabled" />
+    </fieldset>
+    <button type="button" class="config-list-add" @click="addEntry(control)">添加一项</button>
+  </fieldset>
   <div v-else class="config-field" :class="{ 'is-unlabeled': hideLabel || !label }">
     <label
       v-if="label && !hideLabel"

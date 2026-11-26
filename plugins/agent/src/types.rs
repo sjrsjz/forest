@@ -29,6 +29,7 @@ pub struct Status {
 pub enum Error {
     Memory(crate::memory::Error),
     Provider(crate::provider::Error),
+    ModelChanged,
     Context(crate::context::Error),
     Dispatch(String),
     InvalidConfiguration(String),

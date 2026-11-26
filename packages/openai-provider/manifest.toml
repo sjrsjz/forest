@@ -17,6 +17,15 @@ default = "generated/configs/0.value"
 readers = ["self"]
 writers = ["/user/admin"]
 
+[[configs]]
+key = "/group-overrides"
+schema = "generated/configs/1.schema"
+default = "generated/configs/1.value"
+
+[configs.access]
+readers = ["self"]
+writers = ["/user/admin"]
+
 [[provides]]
 path = "/capabilities"
 input = "generated/provides/0.input.schema"
@@ -39,12 +48,40 @@ callers = [
     "/user/admin",
 ]
 
+[[provides]]
+path = "/group/capabilities"
+input = "generated/provides/2.input.schema"
+output = "generated/provides/2.output.schema"
+
+[provides.access]
+callers = [
+    "/module/**",
+    "/user/admin",
+]
+
+[[provides]]
+path = "/group/complete"
+input = "generated/provides/3.input.schema"
+output = "generated/provides/3.output.schema"
+
+[provides.access]
+callers = [
+    "/module/**",
+    "/user/admin",
+]
+
 [sha256]
 "generated/configs/0.schema" = "f671729d49ebff60e0ff2f6426294b7414c29d9cd07a5193373e8ee2b0156bfe"
 "generated/configs/0.value" = "bad6769fb04dcbc79d3093c1bb0015ee418c75da92004f9a8817abc6bdf8a3f4"
-"generated/lifecycle-error.schema" = "3954e76bc231a3753b7761fc5be4d774c4d978bfbbff10b0fb965618406d7c1c"
+"generated/configs/1.schema" = "c984b4e7b411dfd2bbba54e35802dc14fb5e04a6287adadd3718c4b7ce782c97"
+"generated/configs/1.value" = "d7ea346913a8b70ac6636519a71376ee9474e7c1b4019149d40349a0ab719a27"
+"generated/lifecycle-error.schema" = "cc3ea8c9545a6e3cc7129d95d4ba1364b0e549ff5ddf1d682665a154ccea2ba6"
 "generated/provides/0.input.schema" = "3fafd73fd4dcb84ef9f8966027103d054b0b57ef87d52a9d8f620dd54d081513"
 "generated/provides/0.output.schema" = "373308d2b9992b852772f26b7ae184963d27974fa7087662af858b5a82f06499"
 "generated/provides/1.input.schema" = "54289721ec74eb1068076c943729f11b43c7475444695e4b750c2ee286c74009"
 "generated/provides/1.output.schema" = "1929375b15a2d02e3f233e3bdb571da0be4d2594c0e663d799eca3f4f7b67c11"
-"module.wasm" = "cba1e19c219e8cd215c99cd8e2c45f0cf05323a365a9689cd4acb6995824af96"
+"generated/provides/2.input.schema" = "af51924f5c2a7b5bbec557adb71e2a470241c4b09b625923351807971c7aaed5"
+"generated/provides/2.output.schema" = "373308d2b9992b852772f26b7ae184963d27974fa7087662af858b5a82f06499"
+"generated/provides/3.input.schema" = "47210e7321793fd0b730d5cee69865eaa8f105c2c431ba113748547837188f34"
+"generated/provides/3.output.schema" = "fe480c571a4ff18bef338e1f310b29be4e990fe0048b99fe3961dcfd0b658a8b"
+"module.wasm" = "380eeb6295ebb1262352b41369b77d3c97ba69542bb50cc7d9d3f9f73da5fdca"

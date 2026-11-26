@@ -77,6 +77,27 @@ export interface Snapshot {
   hosts: Host[]
   requests: ManagementRequest[]
 }
+export type TaskPhase = 'queued' | 'deferred' | 'advancing' | 'waiting'
+export interface TaskSummary {
+  id: string
+  object: string
+  interface: string
+  context: {
+    caller: string
+    origin: { Principal: string } | { External: { issuer: string; subject: string } }
+  }
+  kind: 'call' | 'send'
+  phase: TaskPhase
+  reply_to: string | null
+  admitted_at_ms: number
+  input_bytes: number
+}
+export interface TaskPage {
+  total: number
+  offset: number
+  limit: number
+  tasks: TaskSummary[]
+}
 export interface ManagementRequest {
   id: number
   kind: 'load' | 'reload' | 'unload'

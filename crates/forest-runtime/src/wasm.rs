@@ -17,6 +17,7 @@ use wasmtime::{Caller, Memory, Store, TypedFunc, UpdateDeadline};
 pub(crate) struct Frame {
     pub signal: Arc<TaskSignal>,
     pub context: CallContext,
+    pub dispatch: Option<u64>,
 }
 struct HostState {
     instance: Arc<Instance>,
@@ -388,6 +389,7 @@ fn submit(
         Import::Unlock => core.unlock(&instance, &signal, read(caller, ptr, len)?),
         Import::Call => {
             let input: CallRequest = read(caller, ptr, len)?;
+            let reply_to = caller.data().frame.dispatch;
             let service = core.clone();
             let source = instance.clone();
             let context = CallContext {
@@ -395,7 +397,7 @@ fn submit(
                 caller: instance.object.clone(),
             };
             launch!(HostAccess::Communication, async move {
-                service.call(context, Some(&source), input).await
+                service.call(context, Some(&source), reply_to, input).await
             })
         }
         Import::Send => {
@@ -454,8 +456,41 @@ fn submit(
         Import::Http => {
             let input: HttpRequest = read(caller, ptr, len)?;
             let service = core.clone();
+            let object = instance.object.clone();
+            let task = caller.data().frame.dispatch;
             launch!(HostAccess::Network, async move {
-                Ok(service.services.http(input).await)
+                let started = std::time::Instant::now();
+                let result = service.services.http(input).await;
+                let (level, outcome) = match &result {
+                    Ok(response) => (
+                        if response.status < 400 {
+                            LogLevel::Trace
+                        } else {
+                            LogLevel::Debug
+                        },
+                        format!(
+                            "status={} response_bytes={}",
+                            response.status,
+                            response.body.len()
+                        ),
+                    ),
+                    Err(ServiceError::Timeout) => (LogLevel::Debug, "timed out".into()),
+                    Err(ServiceError::InvalidInput(_)) => {
+                        (LogLevel::Debug, "invalid request".into())
+                    }
+                    Err(ServiceError::Transport(_)) => (LogLevel::Debug, "transport failed".into()),
+                    Err(_) => (LogLevel::Debug, "host service error".into()),
+                };
+                let task = task.map_or_else(|| "-".into(), |id| id.to_string());
+                service.logs.write(
+                    level,
+                    object,
+                    format!(
+                        "task={task} HTTP elapsed_ms={} {outcome}",
+                        started.elapsed().as_millis()
+                    ),
+                );
+                Ok(result)
             })
         }
         Import::WsConnect => {
@@ -519,9 +554,14 @@ fn submit(
         Import::Log => {
             let input: LogRecord = read(caller, ptr, len)?;
             let object = instance.object.clone();
+            let task = caller.data().frame.dispatch;
             let logs = core.logs.clone();
             launch!(HostAccess::Basic, async move {
-                logs.write(input.level, object, input.message);
+                let message = match task {
+                    Some(id) => format!("task={id} {}", input.message),
+                    None => input.message,
+                };
+                logs.write(input.level, object, message);
                 Ok(())
             })
         }

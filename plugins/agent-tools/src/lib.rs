@@ -6,7 +6,7 @@ pub mod onebot;
 pub mod openai;
 pub mod tools;
 use contract::{Catalog, Error, Invocation, OBJECT};
-use forest_protocol::{manifest::callers, *};
+use forest_protocol::{manifest::callers, service::LogLevel, *};
 use forest_sdk::{Handlers, Module, host};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, rc::Rc};
@@ -128,6 +128,14 @@ impl Gateway {
                 "tool arguments must be a JSON object".into(),
             ));
         }
+        let _ = host::log(
+            LogLevel::Trace,
+            format!(
+                "tool={:?} target={} {}",
+                input.name, route.object, route.interface
+            ),
+        )
+        .await;
         let output: Result<String, Error> =
             host::call(route.object.clone(), route.interface.clone(), &input)
                 .await

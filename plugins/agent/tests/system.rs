@@ -854,29 +854,21 @@ async fn memory_index_and_media(h: &mut Harness) {
     h.input(&incoming).await.unwrap();
     bounded(h.sent.recv()).await.unwrap();
     let request = h.remote.lock().unwrap().requests.last().unwrap().1.clone();
-    assert!(
-        request["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|message| {
-                message["content"]
-                    .as_array()
-                    .is_none_or(|parts| parts.iter().all(|part| part["type"] != "image_url"))
-            })
-    );
+    assert!(image_urls(&request).next().is_none());
     assert!(request["messages"].to_string().contains("![image](media:"));
+    use forest_openai_provider::types::{GROUP_OVERRIDES, GroupOverride, ReasoningEffortOverride};
     h.configure(
         provider::OBJECT,
-        "/settings",
-        &provider::Settings {
-            endpoint: format!("{}/chat", h.endpoint),
-            api_key: "test".into(),
-            model: "test".into(),
-            multimodal: true,
-            output_limit: provider::OutputLimit::Tokens(16384),
-            reasoning_effort: None,
-        },
+        GROUP_OVERRIDES,
+        &std::collections::BTreeMap::from([(
+            20i64,
+            GroupOverride {
+                model: Some("test-vision".into()),
+                multimodal: Some(true),
+                reasoning_effort: Some(ReasoningEffortOverride::Disabled),
+                ..Default::default()
+            },
+        )]),
     )
     .await;
     h.scheduler
@@ -895,12 +887,31 @@ async fn memory_index_and_media(h: &mut Harness) {
     };
     assert!(matches!(&segments[0],Segment::Image(image) if image.file.starts_with("base64://")));
     let request = h.remote.lock().unwrap().requests.last().unwrap().1.clone();
-    assert!(request["messages"].to_string().contains("image_url"));
-    assert!(
-        request["messages"]
-            .to_string()
-            .contains("data:image/png;base64,")
-    );
+    assert_eq!(request["model"], "test-vision");
+    assert_eq!(request["max_tokens"], 16384);
+    assert!(request.get("reasoning_effort").is_none());
+    assert!(image_urls(&request).any(|url| url.starts_with("data:image/png;base64,")));
+    let mut other = incoming;
+    other.group_id = 10;
+    other.message_id = 9052;
+    h.reply(10, Reply::text("default text model"));
+    h.input(&other).await.unwrap();
+    bounded(h.sent.recv()).await.unwrap();
+    let request = h.remote.lock().unwrap().requests.last().unwrap().1.clone();
+    assert_eq!(request["model"], "test");
+    assert_eq!(request["reasoning_effort"], "high");
+    assert!(image_urls(&request).next().is_none());
+}
+
+fn image_urls(request: &Value) -> impl Iterator<Item = &str> {
+    request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .filter(|part| part["type"] == "image_url")
+        .map(|part| part["image_url"]["url"].as_str().unwrap())
 }
 
 async fn reranked_memory(h: &Harness) {

@@ -1,4 +1,101 @@
 import { test, expect } from '@playwright/test'
+import type { Snapshot } from '../src/types'
+
+test('mobile module navigation opens, switches objects and returns to the desktop split', async ({
+  page,
+}) => {
+  const snapshot: Snapshot = {
+    sampled_at_ms: 1700000000000,
+    parallelism: 2,
+    memory_limit_bytes: 64 * 1024 * 1024,
+    modules: Array.from({ length: 12 }, (_, i) => ({
+      object: `/module/test-${i}`,
+      published: { version: '1', name: `测试模块 ${i}`, description: null },
+      lifecycle: { phase: 'staged', replacement: null },
+      interfaces: [],
+      uses: [],
+      subscriptions: [],
+      events: [],
+      activated: null,
+      budget: {
+        control_tasks_used: 0,
+        notifications_used: 0,
+        notification_bytes_used: 0,
+        requests_used: 0,
+        requests_max: 64,
+        input_bytes_used: 0,
+        input_bytes_max: 64 * 1024 * 1024,
+      },
+      queued_next: 0,
+    })),
+    hosts: [{ object: '/core/runtime', interfaces: [], events: [] }],
+    requests: [],
+  }
+  await page.route('**/api/session', (route) => route.fulfill({ status: 204 }))
+  await page.route('**/api/inspect/events', (route) =>
+    route.fulfill({
+      contentType: 'text/event-stream',
+      body: `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`,
+    }),
+  )
+  await page.route('**/api/modules/packages', (route) => route.fulfill({ json: [] }))
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto('/')
+
+  const toggle = page.getByRole('button', { name: '模块', exact: true })
+  const drawer = page.getByRole('dialog', { name: '模块导航' })
+  const close = drawer.getByRole('button', { name: '关闭模块导航' })
+  const separator = page.getByRole('separator', { name: '模块侧栏宽度' })
+  const selected = page.locator('.object-path')
+  await expect(selected).toHaveText('/module/test-0')
+  await expect(separator).toBeHidden()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(drawer).toBeHidden()
+
+  await toggle.click()
+  await expect(drawer).toBeVisible()
+  await expect(close).toBeFocused()
+  expect(
+    await drawer.locator('.sidebar-objects').evaluate((el) => el.scrollHeight),
+  ).toBeGreaterThan(await drawer.locator('.sidebar-objects').evaluate((el) => el.clientHeight))
+  const search = drawer.getByLabel('搜索模块')
+  await search.fill('测试模块 11')
+  await drawer.getByRole('button', { name: /测试模块 11/ }).click()
+  await expect(drawer).toBeHidden()
+  await expect(selected).toHaveText('/module/test-11')
+
+  await toggle.click()
+  await expect(search).toHaveValue('测试模块 11')
+  await search.clear()
+  await drawer.getByRole('button', { name: /\/core\/runtime/ }).click()
+  await expect(selected).toHaveText('/core/runtime')
+  await expect(drawer).toBeHidden()
+
+  await toggle.click()
+  await page.keyboard.press('Escape')
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await toggle.click()
+  await page.mouse.click(310, 100)
+  await expect(drawer).toBeHidden()
+
+  await toggle.click()
+  await drawer.getByRole('button', { name: '本地包' }).click()
+  await expect(drawer).toBeHidden()
+  const packages = page.getByRole('dialog', { name: '本地包' })
+  await expect(packages).toBeVisible()
+  await packages.getByRole('button', { name: '关闭模块管理' }).click()
+
+  await toggle.click()
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await expect(drawer).toBeHidden()
+  await expect(toggle).toBeHidden()
+  await expect(page.locator('.split-leading .object-button[aria-current]')).toContainText(
+    '/core/runtime',
+  )
+  await separator.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(separator).toHaveAttribute('aria-valuenow', '240')
+})
 
 test('desktop panes resize and remember widths; array fields remain typed', async ({ page }) => {
   await page.goto('/')

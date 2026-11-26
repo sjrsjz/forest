@@ -326,8 +326,10 @@ async fn pending_reload_keeps_ingress_and_cancellation_preserves_the_instance() 
 #[tokio::test(flavor = "current_thread")]
 async fn drain_reload_waits_for_started_lock_waiters() {
     let temp = tempfile::tempdir().unwrap();
+    let max_input_bytes = 1024;
     let scheduler = Scheduler::in_memory(RuntimeOptions {
         max_requests: 4,
+        max_input_bytes,
         data_directory: temp.path().join("data"),
         ..Default::default()
     })
@@ -363,6 +365,28 @@ async fn drain_reload_waits_for_started_lock_waiters() {
     };
     let active = spawn_call();
     assert_eq!(entered.recv().await, Some(1));
+    let caller: Token = "/user/test".parse().unwrap();
+    let echo: Token = "/echo".parse().unwrap();
+    let empty_frame = abi::encode(&Invocation {
+        interface: echo.clone(),
+        input: String::new().as_value(),
+        context: CallContext {
+            origin: caller.clone().into(),
+            caller: caller.clone(),
+        },
+    })
+    .unwrap()
+    .len();
+    let fits_exactly = "x".repeat(max_input_bytes - empty_frame);
+    assert_eq!(
+        scheduler.send(
+            caller.clone(),
+            object.parse().unwrap(),
+            echo.clone(),
+            &fits_exactly
+        ),
+        Err(DispatchError::QueueFull),
+    );
     let first = spawn_call();
     tokio::time::timeout(Duration::from_secs(15), async {
         while scheduler.inspector().snapshot().unwrap().modules[0]
@@ -392,6 +416,15 @@ async fn drain_reload_waits_for_started_lock_waiters() {
     .await
     .unwrap();
     assert!(matches!(send(), Err(DispatchError::QueueFull)));
+    let oversized = format!("{fits_exactly}x");
+    assert_eq!(
+        scheduler
+            .call::<_, Result<String, String>>(caller, object.parse().unwrap(), echo, &oversized,)
+            .await,
+        Err(DispatchError::InputTooLarge {
+            max_bytes: max_input_bytes as i64
+        }),
+    );
     gate.add_permits(1);
     assert_eq!(active.await.unwrap(), 1);
     assert_eq!(entered.recv().await, Some(2));
@@ -426,6 +459,10 @@ async fn drain_reload_waits_for_started_lock_waiters() {
     assert_eq!(
         call::<_, i64>(&scheduler, object, "/serial", &0i64).await,
         1
+    );
+    assert_eq!(
+        call::<_, String>(&scheduler, object, "/echo", &fits_exactly).await,
+        fits_exactly
     );
     scheduler.shutdown(StopMode::Drain).await.unwrap();
 }
@@ -517,6 +554,23 @@ async fn mutex_wait_does_not_block_other_interfaces_and_trap_kills_the_entire_in
     assert!(holder.await.unwrap().is_err());
     assert!(waiter.await.unwrap().is_err());
     phase(&scheduler, object, ModulePhase::Failed).await;
+    let logs = scheduler.logs().reader().after(None).entries;
+    assert!(logs.iter().any(|entry| {
+        matches!(entry.level, forest_protocol::service::LogLevel::Debug)
+            && entry.source.to_string() == object
+            && entry.message.contains("create completed")
+    }));
+    for (level, event) in [
+        ("Trace", "dispatched to instance"),
+        ("Error", "faulted instance"),
+    ] {
+        assert!(logs.iter().any(|entry| {
+            format!("{:?}", entry.level) == level
+                && entry.source.to_string() == object
+                && entry.message.contains("Call /trap caller=/user/test")
+                && entry.message.contains(event)
+        }));
+    }
     assert!(
         entered.try_recv().is_err(),
         "trap must not resume another guest task"
@@ -579,6 +633,45 @@ async fn cyclic_calls_can_return_through_a_module_waiting_for_reload() {
         .await
     });
     assert_eq!(entered.recv().await, Some(501));
+    let inspector = scheduler.inspector();
+    let tasks = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let page = inspector.tasks(None, 0, 3).unwrap();
+            if page
+                .tasks
+                .iter()
+                .filter(|task| task.phase == forest_runtime::TaskPhase::Waiting)
+                .count()
+                == 2
+            {
+                break page;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(tasks.total, 3);
+    let [outer, inner, native] = tasks.tasks.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(outer.object.to_string(), a);
+    assert_eq!(inner.object.to_string(), b);
+    assert_eq!(inner.reply_to.as_deref(), Some(outer.id.as_str()));
+    assert_eq!(native.reply_to.as_deref(), Some(inner.id.as_str()));
+    let outer_id = outer.id.parse().unwrap();
+    assert_eq!(
+        inspector.task_payload(outer_id).unwrap().decode().unwrap(),
+        (b.parse::<Token>().unwrap(), 2i64).as_value()
+    );
+    assert_eq!(
+        inspector
+            .task_payload(native.id.parse().unwrap())
+            .unwrap()
+            .decode()
+            .unwrap(),
+        501i64.as_value()
+    );
     let request = scheduler
         .request_reload(vec![replacement], StopMode::Drain)
         .unwrap();
@@ -593,6 +686,11 @@ async fn cyclic_calls_can_return_through_a_module_waiting_for_reload() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(inspector.tasks(None, 0, 3).unwrap().total, 0);
+    assert!(matches!(
+        inspector.task_payload(outer_id),
+        Err(forest_runtime::InspectError::TaskNotFound(_))
+    ));
     assert_eq!(
         call::<_, i64>(&scheduler, a, "/implementation", &()).await,
         2
@@ -1407,6 +1505,12 @@ async fn reloading_defaults_preserves_destroyed_state_and_rejects_schema_changes
         .find(|c| c.key.to_string() == "/counter")
         .unwrap();
     counter.default = 99i64.as_value();
+    declaration.configs.push(ConfigDeclaration {
+        key: "/added".parse().unwrap(),
+        schema: bool::as_schema(),
+        default: true.as_value(),
+        access: callers(vec![]),
+    });
     forest_package::write(&path, &declaration).unwrap();
     let replacement = scheduler.package(&path).await.unwrap();
     scheduler
@@ -1419,6 +1523,11 @@ async fn reloading_defaults_preserves_destroyed_state_and_rejects_schema_changes
         .unwrap();
     assert_eq!(entry.default_value(), &99i64.as_value());
     assert_eq!(entry.value(), &1i64.as_value()); // The outgoing destroy's write survived.
+    let added = store
+        .entry(&object.parse().unwrap(), &"/added".parse().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(added.value(), &true.as_value());
     assert_eq!(
         call::<_, i64>(&scheduler, object, "/increment", &()).await,
         2
@@ -1572,6 +1681,14 @@ async fn variant_contracts_load_reload_and_reject_before_stopping_the_live_insta
         call::<_, i64>(&deferred_scheduler, caller, "/use-variance", &-1i32).await
     });
     assert_eq!(deferred.await.unwrap(), -9);
+    let logs = scheduler.logs().reader().after(None).entries;
+    for source in [object, "/core/variance"] {
+        assert!(logs.iter().any(|entry| {
+            matches!(entry.level, forest_protocol::service::LogLevel::Warn)
+                && entry.source.to_string() == source
+                && entry.message.ends_with("module error: Err")
+        }));
+    }
     active.await.unwrap();
     reload.await.unwrap().unwrap();
     assert_eq!(

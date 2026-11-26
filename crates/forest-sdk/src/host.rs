@@ -1,5 +1,8 @@
-use crate::Operation;
-use forest_protocol::{AsValue, DispatchResult, Token, Value, service::*};
+use crate::{Operation, operation::Start};
+use forest_protocol::{AsValue, DispatchError, DispatchResult, Token, Value, service::*};
+use serde::de::DeserializeOwned;
+
+const QUEUE_RETRY_DELAY_MS: i64 = 50;
 
 pub(crate) mod imports {
     macro_rules! operations {
@@ -121,13 +124,15 @@ pub async fn call<I: AsValue, O: AsValue>(
     interface: Token,
     input: &I,
 ) -> DispatchResult<O> {
-    let request = CallRequest {
-        object,
-        interface,
-        input: input.as_value(),
+    let operation = {
+        let request = CallRequest {
+            object,
+            interface,
+            input: input.as_value(),
+        };
+        Operation::new(imports::call, &request)
     };
-    let value: DispatchResult<Value> = Operation::new(imports::call, &request).await;
-    O::from_value(value?).map_err(|_| forest_protocol::DispatchError::OutputContract)
+    operation.await.and_then(decode_call_output)
 }
 
 pub fn send<I: AsValue>(
@@ -143,6 +148,59 @@ pub fn send<I: AsValue>(
             input: input.as_value(),
         },
     )
+}
+
+/// Waits for admission if the destination is full, then awaits the call result.
+/// Only `QueueFull` retries. Other dispatch errors and the module result return as usual.
+pub async fn call_force<I: AsValue, O: AsValue>(
+    object: Token,
+    interface: Token,
+    input: &I,
+) -> DispatchResult<O> {
+    retry_queue_full(
+        imports::call,
+        CallRequest {
+            object,
+            interface,
+            input: input.as_value(),
+        },
+    )
+    .await
+    .and_then(decode_call_output)
+}
+
+/// Waits for admission if the destination is full. Success confirms admission.
+/// Only `QueueFull` retries. Other dispatch errors return immediately.
+pub async fn send_force<I: AsValue>(
+    object: Token,
+    interface: Token,
+    input: &I,
+) -> DispatchResult<()> {
+    retry_queue_full(
+        imports::send,
+        CallRequest {
+            object,
+            interface,
+            input: input.as_value(),
+        },
+    )
+    .await
+}
+
+fn decode_call_output<O: AsValue>(value: Value) -> DispatchResult<O> {
+    O::from_value(value).map_err(|_| DispatchError::OutputContract)
+}
+
+async fn retry_queue_full<T: DeserializeOwned>(
+    start: Start,
+    request: CallRequest,
+) -> DispatchResult<T> {
+    loop {
+        match Operation::new(start, &request).await {
+            Err(DispatchError::QueueFull) => sleep(QUEUE_RETRY_DELAY_MS).await?,
+            result => return result,
+        }
+    }
 }
 
 pub async fn config_get<T: AsValue>(object: Token, key: Token) -> HostResult<T> {

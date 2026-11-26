@@ -52,6 +52,14 @@ impl Write for FrameWriter {
                 "ABI frame exceeds its length representation",
             ));
         }
+        if bytes.len() > self.bytes.capacity() - self.bytes.len() {
+            // Growth may be denied by the guest's linear-memory limit even
+            // when the frame length itself fits in u32.
+            self.bytes
+                .try_reserve(bytes.len())
+                .or_else(|_| self.bytes.try_reserve_exact(bytes.len()))
+                .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+        }
         self.bytes.extend_from_slice(bytes);
         Ok(bytes.len())
     }

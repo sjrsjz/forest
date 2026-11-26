@@ -6,7 +6,12 @@ pub(crate) mod inspection;
 mod lifecycle;
 
 use crate::{
-    Package, operations::Operations, package::AccessTables, ready::Mailbox, services::Services,
+    Package,
+    operations::Operations,
+    package::AccessTables,
+    ready::Mailbox,
+    services::Services,
+    tasks::{TaskKind, TaskLease, TaskPayload, TaskPhase, Tasks},
 };
 use anyhow::{Context, Result, ensure};
 use forest_protocol::{abi, *};
@@ -139,6 +144,7 @@ pub(crate) struct Core {
     pub services: Services,
     pub logs: crate::LogWriter,
     pub directory: Mutex<Directory>,
+    pub tasks: Arc<Tasks>,
     pub run_queue: Arc<crate::fair::RunQueue>,
     next_instance: AtomicU64,
     next_request: AtomicU64,
@@ -214,7 +220,7 @@ impl Ingress {
     pub fn reject(self, error: &DispatchError) {
         if let Self::Deferred(queue) = self {
             for request in queue {
-                request.outcome.settle(Err(error.clone()));
+                request.settle(Err(error.clone()));
             }
         }
     }
@@ -244,6 +250,7 @@ pub(crate) struct Budget {
 struct Capacity {
     requests: Arc<Semaphore>,
     bytes: Arc<Semaphore>,
+    max_bytes: usize,
 }
 pub(crate) struct Admission {
     _charge: Charge,
@@ -272,38 +279,95 @@ impl Drop for NotifyReleased {
 }
 pub(crate) struct Request {
     pub binding: Binding,
-    pub invocation: Invocation,
-    pub bytes: Vec<u8>,
+    pub context: CallContext,
+    pub interface: Token,
+    pub bytes: TaskPayload,
+    pub task: TaskLease,
     pub admission: Admission,
     pub outcome: Outcome,
 }
 pub(crate) enum Outcome {
     Call(oneshot::Sender<DispatchResult<Value>>),
-    Send {
-        logs: crate::LogWriter,
-        object: Token,
-    },
+    Send,
 }
 pub(crate) struct Started {
     pub request: Request,
     pub output: Schema,
 }
+impl Request {
+    pub fn settle(self, result: DispatchResult<Value>) -> Admission {
+        self.outcome.settle(self.task, result);
+        self.admission
+    }
+}
+impl Core {
+    fn wasm_request(
+        &self,
+        object: Token,
+        binding: Binding,
+        invocation: Invocation,
+        bytes: Vec<u8>,
+        admission: Admission,
+        outcome: Outcome,
+        reply_to: Option<u64>,
+    ) -> Request {
+        let bytes = TaskPayload::new(bytes, true);
+        let task = self.tasks.track(
+            object,
+            invocation.interface.clone(),
+            invocation.context.clone(),
+            outcome.kind(),
+            reply_to,
+            bytes.clone(),
+        );
+        Request {
+            binding,
+            context: invocation.context,
+            interface: invocation.interface,
+            bytes,
+            task,
+            admission,
+            outcome,
+        }
+    }
+}
+impl State {
+    fn enqueue(&mut self, request: Request) -> bool {
+        let inbox = match self {
+            Self::Serving(live) => {
+                live.enqueue(request);
+                return true;
+            }
+            Self::Staged { inbox, .. } | Self::Creating { inbox, .. } => inbox,
+            Self::Stopping { after, .. }
+            | Self::Destroying { after, .. }
+            | Self::Releasing { after, .. } => match after {
+                After::Change { inbox, .. } => inbox,
+                After::Fail(_) => return false,
+            },
+            Self::Failed(_) => return false,
+        };
+        let Ingress::Deferred(queue) = inbox else {
+            return false;
+        };
+        request.task.phase(TaskPhase::Deferred);
+        queue.push_back(request);
+        true
+    }
+}
 
 impl Outcome {
-    pub fn settle(self, result: DispatchResult<Value>) {
+    fn kind(&self) -> TaskKind {
         match self {
-            Self::Call(reply) => {
-                let _ = reply.send(result);
-            }
-            Self::Send { logs, object } => {
-                if let Err(error) = result {
-                    logs.write(
-                        service::LogLevel::Warn,
-                        object,
-                        format!("send failed after acceptance: {error}"),
-                    );
-                }
-            }
+            Self::Call(_) => TaskKind::Call,
+            Self::Send => TaskKind::Send,
+        }
+    }
+    pub fn settle(self, task: TaskLease, result: DispatchResult<Value>) {
+        task.settled(&result);
+        drop(task);
+        if let Self::Call(reply) = self {
+            let _ = reply.send(result);
         }
     }
 }
@@ -323,6 +387,11 @@ impl Budget {
         self.reserve_from(&self.notifications, bytes)
     }
     fn reserve_from(&self, capacity: &Capacity, bytes: usize) -> DispatchResult<Admission> {
+        if bytes > capacity.max_bytes {
+            return Err(DispatchError::InputTooLarge {
+                max_bytes: capacity.max_bytes as i64,
+            });
+        }
         let request = capacity
             .requests
             .clone()
@@ -331,7 +400,7 @@ impl Budget {
         let bytes = capacity
             .bytes
             .clone()
-            .try_acquire_many_owned(bytes.try_into().map_err(|_| DispatchError::QueueFull)?)
+            .try_acquire_many_owned(bytes as u32)
             .map_err(|_| DispatchError::QueueFull)?;
         Ok(Admission {
             _charge: Charge::Request {
@@ -359,6 +428,7 @@ impl Capacity {
         Self {
             requests: Arc::new(Semaphore::new(options.max_requests)),
             bytes: Arc::new(Semaphore::new(options.max_input_bytes)),
+            max_bytes: options.max_input_bytes,
         }
     }
 }
@@ -408,17 +478,19 @@ impl Live {
         }
     }
     pub fn enqueue(&mut self, request: Request) {
-        let interface = request.invocation.interface.clone();
+        let interface = request.interface.clone();
         let inbox = self
             .interfaces
             .get_mut(&interface)
             .expect("validated interface");
+        request.task.phase(TaskPhase::Queued);
         inbox.queue.push_back(request);
         self.instance.mailbox.start(interface);
     }
     pub fn begin(&mut self, interface: &Token) -> Started {
         let inbox = self.interfaces.get_mut(interface).expect("ready interface");
         let request = inbox.queue.pop_front().expect("ready interface queue");
+        request.task.phase(TaskPhase::Advancing);
         if !inbox.queue.is_empty() {
             self.instance.mailbox.start(interface.clone());
         }
@@ -438,19 +510,20 @@ impl Live {
             .flat_map(|inbox| &inbox.queue)
             .filter(|request| request.binding == Binding::Object)
             .fold((0, 0), |(count, bytes), request| {
-                (count + 1, bytes + request.bytes.len())
+                (count + 1, bytes + request.bytes.as_ref().len())
             })
     }
     pub fn take_queued(&mut self) -> VecDeque<Request> {
         self.interfaces
             .values_mut()
             .flat_map(|inbox| inbox.queue.drain(..))
+            .inspect(|request| request.task.phase(TaskPhase::Deferred))
             .collect()
     }
     pub fn reject_queued(self, error: &DispatchError) {
         for inbox in self.interfaces.into_values() {
             for request in inbox.queue {
-                request.outcome.settle(Err(error.clone()));
+                request.settle(Err(error.clone()));
             }
         }
     }

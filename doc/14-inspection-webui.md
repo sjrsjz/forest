@@ -2,7 +2,7 @@
 
 控制台供受信管理员使用，可以查看完整配置，包括仅允许 SelfModule 读取的项；配置写入使用宿主绑定的 `/user/admin` 来源，按声明的 writers 鉴权。
 
-调试台展示模块实时状态、声明依赖关系、配置表内容和滚动运行日志，并提供本地包加载、重载和卸载入口。运行时仍是状态权威，WebUI 是可选的宿主适配层。
+调试台展示模块实时状态、在途任务、声明依赖关系、配置表内容和滚动运行日志，并提供本地包加载、重载和卸载入口。运行时仍是状态权威，WebUI 是可选的宿主适配层。
 
 ## 1. 边界
 
@@ -118,7 +118,7 @@ SQLite 中已保存但当前没有加载模块的实体仍可查看，标注为�
 
 有写权限的条目提供“编辑”：按需读取完整值与 Schema 的表单投影。字段纵向排列，名称与输入对齐；短字符串使用单行输入，长提示词和多行内容使用大编辑区，单行输入可切换为多行。布尔量使用开关，整数使用保留位宽的十进制文本，Option 的名称只显示一次，并在值区域切换是否自定义，枚举从声明分支中选择。Record 和 Tuple 按原结构组合。
 
-基本类型数组逐项编辑、添加和移除，不要求用户输入 i64 后缀；新项的位宽与类型取自元素 Schema。复杂容器或无法构造初始控件的递归类型直接保留 Forest 文本；未知额外字段同样保留，不丢弃或补造数据。表单完整值不使用展示树的截断内容，保存操作保持原有原子 set 语义。
+基本类型数组与可构造初始项的整数键、字符串键映射支持逐项编辑、添加和移除。整数控件从 Schema 保留位宽。复杂容器或无法构造初始控件的递归类型直接保留 Forest 文本；未知额外字段同样保留，不丢弃或补造数据。表单完整值不使用展示树的截断内容，保存操作保持原有原子 set 语义。
 
 表单最终生成相同的 Forest 值文本，提交原有 set 接口，不引入第二条写入路径或 JavaScript 数字转换。也可点击“Forest 文本”，将当前表单草稿切换为完整文本继续编辑，支持结构键、大整数、Bytes 和 Variant。保存失败保留草稿并显示实际错误，成功后重新读取 Entry。自动刷新不会覆盖草稿；Schema 和默认值没有编辑入口。配置在 create 时读取的模块需要显式重载后使用新值，保存本身不隐式执行生命周期操作。
 
@@ -127,19 +127,28 @@ SQLite 中已保存但当前没有加载模块的实体仍可查看，标注为�
 | 模块 | 条目 | 表单内容 |
 |---|---|---|
 | `/module/openai-provider` | `/settings` | endpoint、API Key、model、multimodal、output_limit、reasoning_effort |
+| `/module/openai-provider` | `/group-overrides` | 以群号为键，逐项覆盖默认模型配置 |
 | `/module/qwen-vl-embedding` | `/connection` | endpoint、API Key；模型与 2048 维向量空间由插件固定 |
 | `/module/deepseek-web` | `/connection` | 搜索/抓取 API 前缀、API Key |
 | `/module/memory` | `/settings` | Qdrant endpoint、API Key、collection、retrieval_json |
 
 ### 3.4 运行日志
 
-运行时提供独立的 `LogWriter` 与 `LogReader`。模块继续使用原有 `host::log`，来源固定为真实模块 Token；CLI 的 OneBot 连接诊断、模块 Serving/释放/故障及异步 send 的调度错误也进入同一日志。记录只更新内存日志和通知，不在调度目录临界区执行终端或网络 I/O。CLI 单独拥有 stderr 消费任务，Web 层只通过 Inspector 取得 LogReader，不获得写入能力。
+运行时提供独立的 `LogWriter` 与 `LogReader`。所有 Wasm 模块的创建、销毁由宿主记录 Debug。Trace 记录任务派发、首次挂起和正常结算，任务编号、目标接口、调用方、返回任务和耗时可用于串联日志。模块返回的 `Err` 与调度错误分别记录，trap 额外标出触发故障的任务与实例。宿主 HTTP 日志记录结果状态和耗时。
+
+模块可用 `host::log` 补充阶段，来源固定为真实模块 Token，执行接口期间自动附加任务编号。记录只更新内存日志和通知，CLI 单独拥有 stderr 消费任务，Web 层通过 Inspector 取得 LogReader。
 
 日志保留最近最多 2000 条、正文与来源合计最多 4 MiB，单条正文最多 16 KiB，超长文本按 UTF-8 边界截断。它是运行期间的滚动窗口，不是持久审计数据库，重启后从新日志开始。慢浏览器不建立私有积压队列，也不反向等待调度。
 
 `GET /api/inspect/logs` 受原管理会话保护，通过 SSE 返回 `logs` 批次。批次含 cursor、reset 和 entries，每条记录含 sequence、timestamp_ms、level、source、message。SSE 的 ID 组合本次日志实例标识与序号；浏览器使用 Last-Event-ID 续接，仍在窗口内时只补发增量。旧前缀已过期或宿主已重启时发送 reset，客户端替换本地窗口，不把不同进程的相同序号混在一起。
 
 页面提供正文/来源搜索、级别筛选、仅当前对象和自动滚动。向上翻阅会暂停跟随，点击“回到最新”恢复；筛选在本地近期窗口上执行。日志区域自行滚动，不拉长整个页面。前端同样最多保留 2000 条；离开日志页或退出登录会关闭订阅。
+
+### 3.5 在途任务
+
+页面打开后每秒刷新一页任务元数据，支持按目标模块过滤。待执行、等待新实例、推进中和已挂起的任务均可查看。通过 Wasm `call` 接纳的任务带有发起任务编号，点击编号可查看发起任务的输入。`send` 无返回关系。已挂起包括等待其他模块返回和等待宿主操作完成。
+
+点击任务后才读取输入预览。调度器只共享现有输入帧，预览在宿主目录锁外解码，并复用配置表的有界值树。同一 WebUI 实例只同时解码一份预览。管理员可以显式下载完整二进制帧，`x-forest-frame` 指明帧内容是 Wasm `Invocation` 还是原生接口的 `Value`。任务结算后详情和下载接口返回 404。
 
 ## 4. 观测接口
 
@@ -149,6 +158,9 @@ SQLite 中已保存但当前没有加载模块的实体仍可查看，标注为�
 |---|---|
 | GET /api/inspect/snapshot | 一次完整的运行元数据快照 |
 | GET /api/inspect/events | SSE，持续传输最新运行快照 |
+| GET /api/inspect/tasks?object=…&offset=… | 最多 50 条在途任务元数据 |
+| GET /api/inspect/tasks/{id} | 单项任务输入的有界预览 |
+| GET /api/inspect/tasks/{id}/input | 单项任务的完整二进制输入帧 |
 | GET /api/inspect/config-entities | SQLite 中的配置实体目录 |
 | GET /api/inspect/config-keys?object=… | 指定表的键与类型信息，不加载完整值 |
 | GET /api/inspect/config-entry?object=…&key=… | 指定完整 Entry |

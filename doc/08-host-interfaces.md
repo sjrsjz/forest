@@ -50,7 +50,7 @@ type HostResult<T, E> = DispatchResult<Result<T, E>>;
 
 模块可处理的错误必须作为正常 ABI 数据返回，不能因它们发生就终止 Wasm。异步等待、时间片让出和重载期间的派发等待不是错误。
 
-ABI 帧不设固定 16 MiB 上限，长度由 wasm32 的 `u32` 表示，实际分配仍受实例内存配额约束。无法用该长度表示的编码结果属于 `DispatchError::FrameTooLarge`，结束本次调用，不标记模块不可调度。宿主 I/O 的 body 限制独立于模块间帧长度。
+ABI 帧长度由 wasm32 的 `u32` 表示，实际分配受实例内存配额约束。SDK 在编码帧或为宿主结果分配缓冲区失败时返回 `DispatchError::FrameTooLarge`，普通调用在当前实例内结束。宿主 I/O 的 body 限制独立于模块间帧长度。
 
 HTTP 响应、WebSocket 消息与帧、文件读取的上限来自宿主配置 `/core/runtime` → `/io`，单位 MiB，默认各 64。配置写入由管理员 ACL 授权；模块发起 I/O 时只使用宿主读取到的上限，不能在请求中绕过。具体生效边界见[运行与 SDK](13-runtime-and-sdk.md)。
 
@@ -67,7 +67,8 @@ call(object: Token, interface: Token, input: Value) -> DispatchResult<Value>
 
 - `send` 成功只表示宿主接受请求，不等待接收方完成，也不提供随后查询结果的任务句柄。需要结果就使用 `call`。
 - `call` 等待接收方返回完整输出；若输出声明为 `Result<T, E>`，该结果整体位于外层 DispatchResult 内。
-- 目标接纳容量不足时，send/call 在提交阶段返回 `Err(DispatchError::QueueFull)`；本次请求未入队，目标不会执行它。宿主不另建隐藏等待队列，也不自动丢弃旧消息腾位置。已接受任务的恢复不受这一提交检查阻挡。
+- send/call 的输入若超过目标的总字节额度，提交阶段返回 `DispatchError::InputTooLarge { max_bytes }`。`max_bytes` 是目标可接纳的最大编码字节数，Wasm 目标按完整 `Invocation` 计费，原生目标按输入 `Value` 计费。
+- 单条输入符合总额度且当前名额或剩余字节不足时，返回 `DispatchError::QueueFull`。这两种接纳失败都发生在入队之前。已接纳任务保留名额，恢复推进时沿用原有接纳结果。
 - 宿主依据 Manifest 的 `uses/provides` 核对地址与类型，不由调用者提交函数名、Wasm 实例或返回目标。
 - 请求接纳前按目标接口静态 access.callers 检查可信直接调用主体，send/call 使用相同的调用许可。复用现有 ACL 查询，uses 不代替权限声明。
 - 正常返回就是对当前 call 的响应，不增加 `reply(request_id, ...)` 接口。
@@ -76,7 +77,7 @@ create/destroy 都禁止 send/call，包括自身、其他模块和宿主原生�
 
 热重载保持对象身份、地址和结果关联，默认 Drain 完成已接受的旧请求，AtYield/Force 可显式中断旧请求；模块不需要重绑定。同一实例的执行权、被动与主动让出、显式宿主锁和队列规则见[调度设计](09-scheduling.md)。嵌套等待的死锁处理不属于当前范围。
 
-宿主事件转发向每个接收入口提交请求时沿用相同的接纳语义。某个接收者 QueueFull 不撤回其他接收者已经接受的请求；逐目标接纳结果由 emit 返回；原生接入也能通过宿主 API 取得相同结果。
+宿主事件转发向每个接收入口提交请求时沿用相同的接纳语义。`emit` 返回逐目标接纳结果，其他目标已接受的请求独立执行。原生接入也能通过宿主 API 取得相同结果。I/O 通知等待临时容量释放，永久超限直接结束该次投递。
 
 ### 4.1 宿主锁
 

@@ -8,11 +8,12 @@ fn path(value: &str) -> Token {
 }
 
 #[tokio::test]
-async fn default_updates_preserve_values_and_commit_as_one_declaration_set() {
+async fn declaration_updates_append_keys_and_commit_atomically() {
     let store = ConfigStore::open_in_memory().await.unwrap();
     let owner = path("/module/defaults");
     let first = Key::<i64>::new(path("/first"));
     let second = Key::<i64>::new(path("/second"));
+    let added = Key::<i64>::new(path("/added"));
     store
         .register(
             owner.clone(),
@@ -22,12 +23,17 @@ async fn default_updates_preserve_values_and_commit_as_one_declaration_set() {
         .unwrap();
     store.set(&owner, &first, &42).await.unwrap();
     store
-        .update_defaults(
+        .update_declarations(
             &owner,
-            [first.declare(&10).unwrap(), second.declare(&20).unwrap()],
+            [
+                first.declare(&10).unwrap(),
+                second.declare(&20).unwrap(),
+                added.declare(&30).unwrap(),
+            ],
         )
         .await
         .unwrap();
+    assert_eq!(store.get(&owner, &added).await.unwrap(), 30);
     assert_eq!(store.get(&owner, &first).await.unwrap(), 42);
     assert_eq!(store.get(&owner, &second).await.unwrap(), 2); // Equal to the old default is still a current value.
     assert_eq!(
@@ -40,7 +46,7 @@ async fn default_updates_preserve_values_and_commit_as_one_declaration_set() {
     );
     assert!(matches!(
         store
-            .update_defaults(
+            .update_declarations(
                 &owner,
                 [
                     first.declare(&100).unwrap(),
@@ -62,7 +68,7 @@ async fn default_updates_preserve_values_and_commit_as_one_declaration_set() {
     assert_eq!(store.get(&owner, &second).await.unwrap(), 20);
     assert!(matches!(
         store
-            .update_defaults(&owner, [first.declare(&1).unwrap()])
+            .update_declarations(&owner, [first.declare(&1).unwrap()])
             .await,
         Err(ConfigError::DeclarationMismatch { .. })
     ));

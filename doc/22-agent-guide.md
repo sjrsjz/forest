@@ -23,7 +23,7 @@ Agent 由多个独立 Wasm 包协作实现：Agent 管理工作循环，Memory �
 | `/module/ai-paint` | `/generate` | 三种绘图后端、受管图片与 Markdown 图片链接 |
 | `/module/onebot-tools` | 账号、好友、群、成员查询与独立发送 | 无凭据 Wasm 工具，调用 OneBot Wasm 包接口 |
 | `/module/context` | `/format` | 人格提示词、账号身份、来源标记、Markdown 和图片格式化 |
-| `/module/openai-provider` | `/complete`、`/capabilities` | 模型协议和多模态能力声明 |
+| `/module/openai-provider` | `/group/complete`、`/group/capabilities` | 按当前群选择模型和图片能力 |
 | `/module/qwen-vl-embedding` | `/embed` | 固定模型、2048 维文本或图片向量 |
 | `/module/qwen-vl-reranker` | `/rank` | 文本或图片相关性评分，供 Memory 筛选种子 |
 
@@ -75,6 +75,7 @@ Qdrant 保存向量和原群、序号引用。查询采用 [Query API](https://a
 | Message Output `/settings` | 默认启用、逐群开关、字符与行数阈值；保存后下次输出生效 |
 | Context `/prompt/agent` | 此 Bot 的人格与行动提示词 |
 | Provider `/settings` | endpoint、model、api_key、multimodal、output_limit、reasoning_effort |
+| Provider `/group-overrides` | [按群覆盖聊天模型及连接配置](18-openai-provider.md#分群覆盖) |
 | Embedding `/connection` | 同一 Qwen VL 模型的 endpoint、api_key |
 | Reranker `/connection` | 重排 endpoint、api_key、batch_size；默认沿用 Embedding 凭据初始化，可独立修改 |
 | Memory `/settings` | Qdrant endpoint、api_key、collection、检索参数 JSON |

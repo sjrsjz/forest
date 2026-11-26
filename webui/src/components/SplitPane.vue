@@ -8,6 +8,7 @@ const props = defineProps<{
   min: number
   max: number
   minMain: number
+  collapsed?: boolean
 }>()
 const container = ref<HTMLElement>()
 const available = ref(Infinity)
@@ -98,10 +99,11 @@ onUnmounted(() => observer.disconnect())
     ref="container"
     class="split-pane"
     :class="{ 'is-resizing': dragging }"
-    :style="{ gridTemplateColumns: `${width}px 6px minmax(0, 1fr)` }"
+    :style="{ gridTemplateColumns: collapsed ? 'minmax(0, 1fr)' : `${width}px 6px minmax(0, 1fr)` }"
   >
-    <div class="split-leading"><slot name="side" /></div>
+    <div v-show="!collapsed" class="split-leading"><slot name="side" /></div>
     <div
+      v-if="!collapsed"
       class="pane-divider"
       role="separator"
       tabindex="0"

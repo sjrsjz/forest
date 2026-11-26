@@ -106,7 +106,9 @@ impl Services {
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
         if existing {
-            self.config.update_defaults(&object, declarations).await?;
+            self.config
+                .update_declarations(&object, declarations)
+                .await?;
         } else {
             self.config.register(object.clone(), declarations).await?;
         }

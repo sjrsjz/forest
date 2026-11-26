@@ -72,6 +72,7 @@ impl Core {
         &self,
         context: CallContext,
         instance: Option<&Instance>,
+        reply_to: Option<u64>,
         request: forest_protocol::service::CallRequest,
         outcome: Outcome,
     ) -> DispatchResult<Admitted> {
@@ -98,11 +99,20 @@ impl Core {
             }
             let bytes = abi::encode(&request.input).map_err(|_| DispatchError::FrameTooLarge)?;
             let admission = directory.native_budgets[&request.object].reserve(bytes.len())?;
+            let task = self.tasks.track(
+                request.object,
+                request.interface,
+                context.clone(),
+                outcome.kind(),
+                reply_to,
+                TaskPayload::new(bytes, false),
+            );
             return Ok(Admitted::Native {
                 native,
                 context,
                 input: request.input,
                 outcome,
+                task,
                 _admission: admission,
             });
         }
@@ -134,48 +144,18 @@ impl Core {
             context,
         };
         let bytes = abi::encode(&invocation).map_err(|_| DispatchError::FrameTooLarge)?;
-        let accepted = Request {
-            binding: Binding::Object,
-            admission: slot.budget.reserve(bytes.len())?,
+        let admission = slot.budget.reserve(bytes.len())?;
+        let accepted = self.wasm_request(
+            request.object.clone(),
+            Binding::Object,
             invocation,
             bytes,
+            admission,
             outcome,
-        };
-        match &mut slot.state {
-            State::Serving(live) => live.enqueue(accepted),
-            State::Stopping {
-                after:
-                    After::Change {
-                        inbox: Ingress::Deferred(inbox),
-                        ..
-                    },
-                ..
-            }
-            | State::Destroying {
-                after:
-                    After::Change {
-                        inbox: Ingress::Deferred(inbox),
-                        ..
-                    },
-                ..
-            }
-            | State::Releasing {
-                after:
-                    After::Change {
-                        inbox: Ingress::Deferred(inbox),
-                        ..
-                    },
-                ..
-            }
-            | State::Staged {
-                inbox: Ingress::Deferred(inbox),
-                ..
-            }
-            | State::Creating {
-                inbox: Ingress::Deferred(inbox),
-                ..
-            } => inbox.push_back(accepted),
-            _ => return Err(DispatchError::Unavailable(request.object)),
+            reply_to,
+        );
+        if !slot.state.enqueue(accepted) {
+            return Err(DispatchError::Unavailable(request.object));
         }
         Ok(Admitted::Wasm)
     }
@@ -185,20 +165,19 @@ impl Core {
         instance: Option<&Instance>,
         request: forest_protocol::service::CallRequest,
     ) -> DispatchResult<()> {
-        let outcome = Outcome::Send {
-            logs: self.logs.clone(),
-            object: request.object.clone(),
-        };
-        let admitted = self.admit(context, instance, request, outcome)?;
+        let admitted = self.admit(context, instance, None, request, Outcome::Send)?;
         if let Admitted::Native {
             native,
             context,
             input,
             outcome,
+            task,
             _admission,
         } = admitted
         {
-            tokio::spawn(run_native(native, context, input, outcome, _admission));
+            tokio::spawn(run_native(
+                native, context, input, outcome, task, _admission,
+            ));
         }
         Ok(())
     }
@@ -206,19 +185,23 @@ impl Core {
         self: &Arc<Self>,
         context: CallContext,
         instance: Option<&Instance>,
+        reply_to: Option<u64>,
         request: forest_protocol::service::CallRequest,
     ) -> DispatchResult<Value> {
         let (reply, receive) = oneshot::channel();
-        let admitted = self.admit(context, instance, request, Outcome::Call(reply))?;
+        let admitted = self.admit(context, instance, reply_to, request, Outcome::Call(reply))?;
         if let Admitted::Native {
             native,
             context,
             input,
             outcome,
+            task,
             _admission,
         } = admitted
         {
-            tokio::spawn(run_native(native, context, input, outcome, _admission));
+            tokio::spawn(run_native(
+                native, context, input, outcome, task, _admission,
+            ));
         }
         receive.await.unwrap_or(Err(DispatchError::HostStopped))
     }
@@ -278,6 +261,7 @@ enum Admitted {
         context: CallContext,
         input: Value,
         outcome: Outcome,
+        task: TaskLease,
         _admission: Admission,
     },
 }
@@ -286,14 +270,20 @@ async fn run_native(
     context: CallContext,
     input: Value,
     outcome: Outcome,
+    task: TaskLease,
     admission: Admission,
 ) {
+    task.phase(TaskPhase::Advancing);
+    task.log(
+        service::LogLevel::Trace,
+        format_args!("dispatched (native)"),
+    );
     let value = (native.handler)(context, input).await;
     let result = if value.check(&native.declaration.output, false) {
         Ok(value)
     } else {
         Err(DispatchError::OutputContract)
     };
-    outcome.settle(result);
+    outcome.settle(task, result);
     drop(admission);
 }

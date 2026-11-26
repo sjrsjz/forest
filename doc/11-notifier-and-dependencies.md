@@ -34,7 +34,7 @@ host::emit(event, &input, subject).await
 // DispatchResult<Vec<EventDelivery>>
 ```
 
-只能发布当前模块自己的事件。宿主绑定 caller 为实际源包，逐目标报告接纳结果，不等待处理完成。一个目标 QueueFull 不撤销其他目标已接受的请求。不自动重试、持久回放或丢弃旧请求，不提供动态订阅接口。
+只能发布当前模块自己的事件。宿主绑定 caller 为实际源包，逐目标报告接纳结果，不等待处理完成。一个目标返回 `QueueFull` 或 `InputTooLarge { max_bytes }` 时，其他目标已接受的请求继续执行。不自动重试、持久回放或丢弃旧请求，不提供动态订阅接口。
 
 subject 为 None 时继承 origin。指定外部 subject 时，宿主构造 External { issuer: 当前模块, subject }，不能生成 Principal 或冒用其他 issuer。接收者必须同时信任 issuer 并解释 subject；例如 Shell 先确认 OneBot 发行者，再核对授权用户。caller ACL 和用户授权分别检查。
 

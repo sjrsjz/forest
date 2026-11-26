@@ -41,11 +41,13 @@ impl Scheduler {
         .await?;
         let ticker = EpochTicker::start(engine.clone())?;
         let run_queue = crate::fair::RunQueue::new(options.parallelism);
+        let logs = crate::LogWriter::default();
         let core = Arc::new(Core {
             engine: engine.clone(),
             options,
             services,
-            logs: crate::LogWriter::default(),
+            tasks: Arc::new(Tasks::new(logs.clone())),
+            logs,
             run_queue,
             changed: Arc::new(Notify::new()),
             directory: Mutex::new(Directory {
@@ -236,6 +238,7 @@ impl Scheduler {
                     origin: caller.clone().into(),
                     caller,
                 },
+                None,
                 None,
                 forest_protocol::service::CallRequest {
                     object,

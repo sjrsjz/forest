@@ -281,6 +281,8 @@ impl Agent {
             .unwrap()
             .id
             .clone();
+        let run = format!("group={} run={}", anchor.group, anchor.sequence);
+        let _ = host::log(LogLevel::Debug, format!("{run} started")).await;
         let mut links = self.stage(session).await?;
         // The first freeze may remove an old prefix, but never the selected trigger batch.
         let prefix = session
@@ -299,13 +301,7 @@ impl Agent {
             memory_call::<_, ()>("/archive", &ids).await?;
             session.borrow_mut().data.window.drain(..prefix);
         }
-        let capabilities: Result<provider::Capabilities, provider::Error> = host::call(
-            provider::OBJECT.parse().unwrap(),
-            provider::CAPABILITIES.parse().unwrap(),
-            &(),
-        )
-        .await?;
-        let multimodal = capabilities.map_err(Error::Provider)?.multimodal;
+        let capabilities = group_capabilities(anchor.group).await?;
         let tools: Result<tools::Catalog, tools::Error> = host::call(
             tools::OBJECT.parse().unwrap(),
             "/describe".parse().unwrap(),
@@ -313,25 +309,44 @@ impl Agent {
         )
         .await?;
         let tools = tools.map_err(|e| Error::Protocol(format!("{e:?}")))?;
-        let mut request = provider::Request {
-            messages: vec![],
-            tools,
-            tool_choice: None,
+        let mut request = provider::GroupRequest {
+            group_id: anchor.group,
+            capabilities,
+            request: provider::Request {
+                messages: vec![],
+                tools,
+                tool_choice: None,
+            },
         };
         let mut turn = 0;
         loop {
-            let blocks = session.borrow().data.window.clone();
-            request.messages = self.format(session, &blocks, multimodal).await?;
+            request.request.messages = {
+                let blocks = session.borrow().data.window.clone();
+                self.format(session, &blocks, request.capabilities.multimodal)
+                    .await?
+            };
             turn += 1;
-            let result: Result<Result<provider::Completion, provider::Error>, _> = host::call(
+            let _ = host::log(
+                LogLevel::Trace,
+                format!(
+                    "{run} turn={turn} model request messages={}",
+                    request.request.messages.len()
+                ),
+            )
+            .await;
+            let result: Result<Result<provider::Completion, provider::GroupError>, _> = host::call(
                 provider::OBJECT.parse().unwrap(),
-                provider::COMPLETE.parse().unwrap(),
+                provider::GROUP_COMPLETE.parse().unwrap(),
                 &request,
             )
             .await;
-            let result = result
-                .map_err(Error::from)
-                .and_then(|r| r.map_err(Error::Provider));
+            request.request.messages.clear();
+            let result = result.map_err(Error::from).and_then(|r| {
+                r.map_err(|error| match error {
+                    provider::GroupError::Provider(error) => Error::Provider(error),
+                    provider::GroupError::ModelChanged => Error::ModelChanged,
+                })
+            });
             match result {
                 Err(error) => {
                     let message = format!("{error:?}");
@@ -343,6 +358,7 @@ impl Agent {
                         return Ok(());
                     }
                     links = self.stage(session).await?;
+                    request.capabilities = group_capabilities(anchor.group).await?;
                     continue;
                 }
                 Ok(completion) => {
@@ -358,6 +374,15 @@ impl Agent {
                     self.ingest(session).await?;
                     let assistant = choice.message;
                     let calls = assistant.tool_calls.clone().unwrap_or_default();
+                    let _ = host::log(
+                        LogLevel::Trace,
+                        format!(
+                            "{run} turn={turn} model returned finish={:?} tool_calls={}",
+                            choice.finish_reason,
+                            calls.len()
+                        ),
+                    )
+                    .await;
                     let accepted: memory::Accepted = memory_call(
                         "/accept",
                         &memory::Incoming::Generated {
@@ -399,6 +424,10 @@ impl Agent {
                     let continuing = !calls.is_empty();
                     for (ordinal, call) in calls.into_iter().enumerate() {
                         let provider::ToolCall::Function { id, function } = call;
+                        let invocation =
+                            format!("{run} turn={turn} tool={ordinal} name={:?}", function.name);
+                        let _ =
+                            host::log(LogLevel::Debug, format!("{invocation} dispatching")).await;
                         let bot = session.borrow().data.bot;
                         let output: Result<Result<String, tools::Error>, _> = host::call(
                             tools::OBJECT.parse().unwrap(),
@@ -411,6 +440,12 @@ impl Agent {
                             },
                         )
                         .await;
+                        let status = match &output {
+                            Ok(Ok(_)) => "returned",
+                            Ok(Err(_)) => "tool error",
+                            Err(_) => "dispatch error",
+                        };
+                        let _ = host::log(LogLevel::Trace, format!("{invocation} {status}")).await;
                         let content = match output {
                             Ok(Ok(body)) => body,
                             Ok(Err(error)) => {
@@ -450,6 +485,11 @@ impl Agent {
                     }
                     self.ingest(session).await?;
                     if !continuing && !session.borrow().has_trigger() {
+                        let _ = host::log(
+                            LogLevel::Debug,
+                            format!("{run} completed after {turn} turns"),
+                        )
+                        .await;
                         return Ok(());
                     }
                     links = self.stage(session).await?;
@@ -457,6 +497,16 @@ impl Agent {
             }
         }
     }
+}
+
+async fn group_capabilities(group_id: i64) -> Result<provider::Capabilities, Error> {
+    let capabilities: Result<provider::Capabilities, provider::Error> = host::call(
+        provider::OBJECT.parse().unwrap(),
+        provider::GROUP_CAPABILITIES.parse().unwrap(),
+        &group_id,
+    )
+    .await?;
+    capabilities.map_err(Error::Provider)
 }
 
 fn context_item(unit: MemoryUnit, trigger: bool) -> ContextItem {

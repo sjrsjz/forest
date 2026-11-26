@@ -1,8 +1,34 @@
 use forest_protocol::{AsSchema, InterfaceDeclaration, manifest::callers};
 
 #[test]
+fn http_request_bulk_body_matches_the_sequence_wire_format() {
+    use forest_protocol::{abi, service::HttpRequest};
+
+    let request = HttpRequest {
+        method: "POST".into(),
+        url: "http://localhost/".into(),
+        headers: vec![("content-type".into(), "application/octet-stream".into())],
+        body: vec![0, 1, 128, 255],
+        timeout_ms: Some(250),
+    };
+    let sequence = abi::encode(&(
+        &request.method,
+        &request.url,
+        &request.headers,
+        &request.body,
+        request.timeout_ms,
+    ))
+    .unwrap();
+    assert_eq!(abi::encode(&request).unwrap(), sequence);
+    assert_eq!(
+        abi::decode::<HttpRequest>(&sequence).unwrap().body,
+        request.body
+    );
+}
+
+#[test]
 fn framework_errors_keep_their_variants_and_token_payloads_as_forest_values() {
-    use forest_protocol::{AsValue, DispatchError, service::ServiceError};
+    use forest_protocol::{AsValue, DispatchError, abi, service::ServiceError};
     for error in [
         DispatchError::ObjectNotFound("/module/missing".parse().unwrap()),
         DispatchError::InterfaceNotFound("/some/interface".parse().unwrap()),
@@ -16,10 +42,17 @@ fn framework_errors_keep_their_variants_and_token_payloads_as_forest_values() {
         DispatchError::Interrupted,
         DispatchError::HostStopped,
         DispatchError::FrameTooLarge,
+        DispatchError::InputTooLarge {
+            max_bytes: i64::from(u32::MAX),
+        },
     ] {
         let value = error.as_value();
         assert!(value.check(&DispatchError::as_schema(), false));
         assert_eq!(DispatchError::from_value(value).unwrap(), error);
+        assert_eq!(
+            abi::decode::<DispatchError>(&abi::encode(&error).unwrap()).unwrap(),
+            error
+        );
     }
     for error in [
         ServiceError::InvalidInput("bad argument".into()),

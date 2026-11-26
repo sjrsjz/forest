@@ -100,7 +100,7 @@ cargo run --release --locked -p forest-runtime --example prepare_packages -- dat
 
 Drain 保持旧实例正常服务，等目标集合中已开始任务全部完成收尾后原子关闭入口；重载时尚未首次取得执行权的请求连同原返回通道与额度交给新实例，卸载则须执行完全部已接纳请求。AtYield 提交后等当前推进交回再中断其他旧请求；Force 中断原推进并跳过所有来宾析构。三者都等待已提交的本地 SQL/文件操作实际结束，之后才创建新实例，避免旧写入追上新状态。已接纳的下游调用不递归撤销，远端效果不回滚。
 
-替换保留已发布接口，按 `old.input <: new.input`、`new.output <: old.output` 检查函数子类型；完整 Result 输出包含错误分支。加载依赖采用相同方向：`uses.input <: provides.input`、`provides.output <: uses.output`。不兼容候选在停止旧实例前拒绝，适用于全部停止方式。交接请求执行时绑定新实例的输出 Schema，正常调用也使用同一子类型关系检查 uses。配置键集合和 Schema 仍要求等价；允许原子更新默认值并保留全部当前值，后续 reset 使用新默认值。ACL 随新声明切换；create 使用自己的候选规则，外部仍看到旧规则，直到 Serving 时整体发布。已接纳请求不追溯重新鉴权。
+替换保留已发布接口，按 `old.input <: new.input`、`new.output <: old.output` 检查函数子类型；完整 Result 输出包含错误分支。加载依赖采用相同方向：`uses.input <: provides.input`、`provides.output <: uses.output`。不兼容候选在停止旧实例前拒绝，适用于全部停止方式。交接请求执行时绑定新实例的输出 Schema，正常调用也使用同一子类型关系检查 uses。配置保留已有键、等价 Schema 和当前值，允许原子更新默认值或增加带默认值的键。后续 reset 使用新默认值。ACL 随新声明切换；create 使用自己的候选规则，外部仍看到旧规则，直到 Serving 时整体发布。已接纳请求不追溯重新鉴权。
 
 trap 后保留 Failed 槽位，回收实例，不自动重启；外部可 load 恢复或 unload 移除。CLI 启动时加载指定包；[宿主调试台](14-inspection-webui.md)通过独立 ModuleManager 能力提供本地包装载、三种模式的重载与卸载，以及显式 Force；ConfigWriter 使用宿主绑定的 `/user/admin` 来源按 ACL 执行配置 set，不授予可写 ConfigStore 或任意模块调用。尚无文件监视。
 
@@ -118,7 +118,7 @@ trap 后保留 Failed 槽位，回收实例，不自动重启；外部可 load �
 
 buffer 低 32 位为指针，高 32 位为长度。输入由宿主经 guest alloc 分配、复制、传入入口、guest free 归还；输出由 SDK 分配，宿主复制解码后 guest free。Force/trap 后不得再执行 free 等任何来宾辅助函数。
 
-create 输入为 CreateContext，invoke 为 Invocation，两者只建立任务。poll 推进 Future，返回 `Pending`、`Output(Value)`、`Lifecycle(Result<(), Value>)` 或 `FrameTooLarge`。生命周期错误值必须符合当前实例 Manifest 的 `lifecycle_error`；不匹配返回 `OutputContract`。`FrameTooLarge` 表示结果无法用 wasm32 帧长度表达，调度器只结束该调用，不把它视为模块 trap。参数和结果收尾均属于同一次独占推进。
+create 输入为 CreateContext，invoke 为 Invocation，两者只建立任务。poll 推进 Future，返回 `Pending`、`Output(Value)`、`Lifecycle(Result<(), Value>)` 或 `FrameTooLarge`。生命周期错误值必须符合当前实例 Manifest 的 `lifecycle_error`；不匹配返回 `OutputContract`。`FrameTooLarge` 表示编码结果超出 wasm32 帧长度或编码缓冲区分配失败，调度器只结束该普通调用。参数和结果收尾均属于同一次独占推进。
 
 模块主动返回的生命周期错误由 `InstanceFailure::Lifecycle` 保留发生阶段、Schema 与原始 Value；运行时异常由 `InstanceFailure::Dispatch` 保留 DispatchError。`Scheduler::failure`、管理操作及 Inspector 均保留这一结构，日志和页面中的文字只是显示投影。初始化失败时，等待新实例的普通调用得到 `Unavailable`，不会把生命周期错误冒充为接口返回的 E。正常卸载完成资源释放后，仍会向管理调用者报告 destroy 的主动失败。热重载可采用不同的生命周期错误 Schema，错误始终携带所属实例的契约，不按模块名称重新解释。
 

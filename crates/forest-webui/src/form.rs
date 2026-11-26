@@ -3,6 +3,7 @@ use forest_protocol::{Schema, Value};
 use forest_serde::adt::{SchemaEnum, VariantPayloadSchema, VariantPayloadValue};
 use forest_serde::symbol::{NONE_TAG, SOME_TAG};
 use serde::Serialize;
+use std::collections::BTreeSet;
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -27,6 +28,10 @@ pub(crate) enum Form {
         items: Vec<Form>,
         template: Box<Form>,
     },
+    Map {
+        entries: Vec<MapEntry>,
+        template: Box<MapEntry>,
+    },
     Optional {
         enabled: bool,
         inner: Box<Form>,
@@ -50,12 +55,18 @@ pub(crate) struct Case {
     payload: Form,
 }
 
+#[derive(Serialize)]
+pub(crate) struct MapEntry {
+    key: Form,
+    value: Form,
+}
+
 pub(crate) fn project(schema: &Schema, value: &Value) -> Form {
     control(schema, schema.root(), value)
 }
 
 fn resolve<'a>(schema: &'a Schema, mut node: &'a SchemaEnum) -> Option<&'a SchemaEnum> {
-    let mut visited = std::collections::BTreeSet::new();
+    let mut visited = BTreeSet::new();
     while let SchemaEnum::Ref(index) = node {
         if !visited.insert(*index) {
             return None;
@@ -66,10 +77,28 @@ fn resolve<'a>(schema: &'a Schema, mut node: &'a SchemaEnum) -> Option<&'a Schem
 }
 
 // New optional values and unselected enum payloads need an initial widget value.
-// Flat records of primitive fields also seed list items. Recursive/composite
-// fields stay editable as Forest text rather than inventing a default.
 fn initial(schema: &Schema, node: &SchemaEnum) -> Option<Value> {
-    Some(match resolve(schema, node)? {
+    initial_value(schema, node, &mut BTreeSet::new())
+}
+
+fn initial_value(
+    schema: &Schema,
+    node: &SchemaEnum,
+    visiting: &mut BTreeSet<usize>,
+) -> Option<Value> {
+    if let SchemaEnum::Ref(index) = node {
+        if !visiting.insert(*index) {
+            return None;
+        }
+        let value = initial_value(schema, &schema.schemas()[*index], visiting);
+        visiting.remove(index);
+        return value;
+    }
+    if let Some(inner) = node.optional_inner() {
+        initial_value(schema, inner, visiting)?;
+        return Some(Value::none());
+    }
+    Some(match node {
         SchemaEnum::String => Value::String(String::new()),
         SchemaEnum::Bool => Value::Bool(false),
         SchemaEnum::I32 => Value::I32(0),
@@ -77,18 +106,30 @@ fn initial(schema: &Schema, node: &SchemaEnum) -> Option<Value> {
         SchemaEnum::Record(fields) => Value::Record(
             fields
                 .iter()
-                .map(|(name, node)| {
-                    let node = resolve(schema, node)?;
-                    match node {
-                        SchemaEnum::String
-                        | SchemaEnum::Bool
-                        | SchemaEnum::I32
-                        | SchemaEnum::I64 => Some((name.clone(), initial(schema, node)?)),
-                        _ => None,
-                    }
-                })
+                .map(|(name, node)| Some((name.clone(), initial_value(schema, node, visiting)?)))
                 .collect::<Option<_>>()?,
         ),
+        SchemaEnum::Variant(cases) => {
+            // The selector will render a template for every payload.
+            for payload in cases.values() {
+                match payload {
+                    VariantPayloadSchema::Unnamed(items) => {
+                        for item in items {
+                            initial_value(schema, item, visiting)?;
+                        }
+                    }
+                    VariantPayloadSchema::Named(fields) => {
+                        for item in fields.values() {
+                            initial_value(schema, item, visiting)?;
+                        }
+                    }
+                }
+            }
+            let (name, _) = cases.iter().find(|(_, payload)| {
+                matches!(payload, VariantPayloadSchema::Unnamed(items) if items.is_empty())
+            })?;
+            Value::Variant(name.clone(), VariantPayloadValue::Unnamed(vec![]))
+        }
         _ => return None,
     })
 }
@@ -205,6 +246,29 @@ fn control(schema: &Schema, node: &SchemaEnum, value: &Value) -> Form {
             },
             None => text(value),
         },
+        (Some(SchemaEnum::Map(key, item)), Value::Map(entries))
+            if matches!(
+                resolve(schema, key),
+                Some(SchemaEnum::String | SchemaEnum::I32 | SchemaEnum::I64)
+            ) =>
+        {
+            match (initial(schema, key), initial(schema, item)) {
+                (Some(initial_key), Some(initial_value)) => Form::Map {
+                    entries: entries
+                        .iter()
+                        .map(|(k, v)| MapEntry {
+                            key: control(schema, key, k),
+                            value: control(schema, item, v),
+                        })
+                        .collect(),
+                    template: Box::new(MapEntry {
+                        key: control(schema, key, &initial_key),
+                        value: control(schema, item, &initial_value),
+                    }),
+                },
+                _ => text(value),
+            }
+        }
         (Some(SchemaEnum::Variant(nodes)), Value::Variant(selected, payload)) => {
             let cases = nodes
                 .iter()
@@ -250,12 +314,18 @@ mod tests {
         enabled: bool,
     }
     #[derive(DeriveSchema, DeriveValue)]
+    struct Profile {
+        model: Option<String>,
+        output_limit: Option<Selection>,
+    }
+    #[derive(DeriveSchema, DeriveValue)]
     struct Example {
         label: String,
         enabled: bool,
         count: i64,
         items: Vec<i64>,
         groups: Vec<GroupOverride>,
+        profiles: std::collections::BTreeMap<i64, Profile>,
         note: Option<String>,
         selection: Selection,
     }
@@ -268,6 +338,7 @@ mod tests {
             count: i64::MAX,
             items: vec![i64::MAX],
             groups: vec![],
+            profiles: Default::default(),
             note: None,
             selection: Selection::Count(16384),
         }
@@ -297,6 +368,14 @@ mod tests {
         );
         assert_eq!(field("note")["enabled"], false);
         assert_eq!(field("note")["inner"]["kind"], "string");
+        let map = field("profiles");
+        assert_eq!(map["kind"], "map");
+        assert_eq!(map["entries"].as_array().unwrap().len(), 0);
+        assert_eq!(map["template"]["key"]["bits"], 64);
+        let profile = map["template"]["value"]["fields"].as_array().unwrap();
+        assert_eq!(profile[0]["name"], "model");
+        assert_eq!(profile[0]["control"]["enabled"], false);
+        assert_eq!(profile[1]["control"]["inner"]["selected"], "Default");
         let selection = field("selection");
         assert_eq!(selection["selected"], "Count");
         let count = selection["cases"]

@@ -247,13 +247,13 @@ pub fn manifest() -> Manifest {
                 context::OBJECT,
                 context::FORMAT,
             ),
-            dependency::<(), Result<provider::Capabilities, provider::Error>>(
+            dependency::<i64, Result<provider::Capabilities, provider::Error>>(
                 provider::OBJECT,
-                provider::CAPABILITIES,
+                provider::GROUP_CAPABILITIES,
             ),
-            dependency::<provider::Request, Result<provider::Completion, provider::Error>>(
+            dependency::<provider::GroupRequest, Result<provider::Completion, provider::GroupError>>(
                 provider::OBJECT,
-                provider::COMPLETE,
+                provider::GROUP_COMPLETE,
             ),
             dependency::<(), Result<tools::Catalog, tools::Error>>(tools::OBJECT, "/describe"),
             dependency::<tools::Invocation, Result<String, tools::Error>>(tools::OBJECT, "/invoke"),

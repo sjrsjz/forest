@@ -8,10 +8,10 @@ use forest_config::{ConfigStore, Declaration, Key};
 use forest_openai_provider::manifest;
 use forest_openai_provider::types::*;
 use forest_protocol::{DispatchError, Token};
-use forest_runtime::{ModulePhase, RuntimeOptions, Scheduler, StopMode};
+use forest_runtime::{ModulePhase, RequestState, RuntimeOptions, Scheduler, StopMode};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     process::Command,
     sync::{Arc, Mutex},
@@ -87,6 +87,19 @@ async fn new(
     assert_eq!(body["max_tokens"], 256);
     assert!(body.get("max_completion_tokens").is_none());
     assert!(body.get("reasoning_effort").is_none());
+    respond(replies).await
+}
+
+async fn group(
+    State(replies): State<Replies>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> (StatusCode, HeaderMap, Json<Value>) {
+    inspect(&body);
+    assert_eq!(headers["authorization"], "Bearer group-key");
+    assert_eq!(body["model"], "group-model");
+    assert_eq!(body["max_tokens"], 256);
+    assert_eq!(body["reasoning_effort"], "high");
     respond(replies).await
 }
 
@@ -216,6 +229,39 @@ async fn capabilities(scheduler: &Scheduler) -> Capabilities {
     result.unwrap()
 }
 
+async fn group_capabilities(scheduler: &Scheduler, group_id: i64) -> Capabilities {
+    let result: Result<Capabilities, Error> = scheduler
+        .call(
+            "/user/admin".parse().unwrap(),
+            OBJECT.parse().unwrap(),
+            GROUP_CAPABILITIES.parse().unwrap(),
+            &group_id,
+        )
+        .await
+        .unwrap();
+    result.unwrap()
+}
+
+async fn invoke_group(
+    scheduler: &Scheduler,
+    group_id: i64,
+    capabilities: Capabilities,
+) -> Result<Completion, GroupError> {
+    scheduler
+        .call(
+            "/user/admin".parse().unwrap(),
+            OBJECT.parse().unwrap(),
+            GROUP_COMPLETE.parse().unwrap(),
+            &GroupRequest {
+                group_id,
+                capabilities,
+                request: request(),
+            },
+        )
+        .await
+        .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_wasm_native_tools_capabilities_and_reconfiguration() {
     tokio::time::timeout(std::time::Duration::from_secs(90), scenario())
@@ -283,6 +329,18 @@ async fn scenario() {
             started: None,
             release: None,
         },
+        Reply {
+            body: completion(false),
+            status: StatusCode::OK,
+            started: None,
+            release: None,
+        },
+        Reply {
+            body: completion(false),
+            status: StatusCode::OK,
+            started: None,
+            release: None,
+        },
     ])));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -290,6 +348,7 @@ async fn scenario() {
     let app = Router::new()
         .route("/old", post(old))
         .route("/new", post(new))
+        .route("/group", post(group))
         .with_state(replies.clone());
     let server = tokio::spawn(async {
         axum::serve(listener, app)
@@ -344,6 +403,8 @@ async fn scenario() {
     .unwrap();
     let package = scheduler.package(directory).await.unwrap();
     scheduler.load(package.clone()).await.unwrap();
+    let before_group = group_capabilities(&scheduler, 10).await;
+    assert_eq!(before_group, capabilities(&scheduler).await);
     assert_eq!(
         capabilities(&scheduler).await,
         Capabilities {
@@ -382,6 +443,26 @@ async fn scenario() {
         .unwrap();
     // The current instance retains its settings until normal reload creates another.
     assert!(capabilities(&scheduler).await.multimodal);
+    store
+        .set(
+            &object,
+            &Key::new(GROUP_OVERRIDES.parse().unwrap()),
+            &BTreeMap::from([(
+                10i64,
+                GroupOverride {
+                    connection: Some(Connection {
+                        endpoint: format!("{base}/group"),
+                        api_key: "group-key".into(),
+                    }),
+                    model: Some("group-model".into()),
+                    multimodal: Some(true),
+                    reasoning_effort: Some(ReasoningEffortOverride::Effort("high".into())),
+                    ..Default::default()
+                },
+            )]),
+        )
+        .await
+        .unwrap();
     let reload_scheduler = scheduler.clone();
     let reload = tokio::spawn(async move {
         reload_scheduler
@@ -389,11 +470,19 @@ async fn scenario() {
             .await
             .unwrap();
     });
-    while scheduler.phase(&object) != Some(ModulePhase::Stopping) {
+    while !scheduler
+        .inspector()
+        .snapshot()
+        .unwrap()
+        .requests
+        .iter()
+        .any(|request| {
+            request.objects.contains(&object) && matches!(request.state, RequestState::Waiting)
+        })
+    {
         tokio::task::yield_now().await;
     }
-    let second_scheduler = scheduler.clone();
-    let second = tokio::spawn(async move { invoke(&second_scheduler, &request()).await });
+    assert_eq!(scheduler.phase(&object), Some(ModulePhase::Serving));
     release.send(()).unwrap();
     let result = first.await.unwrap().unwrap();
     assert_eq!(result.model, "resolved-model-name");
@@ -421,7 +510,7 @@ async fn scenario() {
     );
     reload.await.unwrap();
     assert_eq!(
-        second.await.unwrap().unwrap().choices[0].finish_reason,
+        invoke(&scheduler, &request()).await.unwrap().choices[0].finish_reason,
         FinishReason::Stop
     );
     assert_eq!(
@@ -449,6 +538,17 @@ async fn scenario() {
         invoke(&scheduler, &invalid).await,
         Err(Error::ToolSchema { .. })
     ));
+    assert!(matches!(
+        invoke_group(&scheduler, 10, before_group).await,
+        Err(GroupError::ModelChanged)
+    ));
+    let selected = group_capabilities(&scheduler, 10).await;
+    assert_eq!(selected.model, "group-model");
+    assert!(selected.multimodal);
+    invoke_group(&scheduler, 10, selected).await.unwrap();
+    let fallback = group_capabilities(&scheduler, 20).await;
+    assert_eq!(fallback, capabilities(&scheduler).await);
+    invoke_group(&scheduler, 20, fallback).await.unwrap();
     assert!(replies.lock().unwrap().is_empty());
     assert_eq!(scheduler.phase(&object), Some(ModulePhase::Serving));
     scheduler.unload(&object, StopMode::Drain).await.unwrap();

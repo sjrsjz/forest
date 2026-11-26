@@ -16,6 +16,7 @@ mod services;
 mod sqlite;
 #[cfg(test)]
 mod sqlite_tests;
+mod tasks;
 mod wasm;
 
 pub use configuration::{ConfigWriteError, ConfigWriter};
@@ -35,3 +36,4 @@ pub use management::{
     RequestKind, RequestSnapshot, RequestState,
 };
 pub use package::Package;
+pub use tasks::{TaskKind, TaskPage, TaskPayload, TaskPhase, TaskSummary};

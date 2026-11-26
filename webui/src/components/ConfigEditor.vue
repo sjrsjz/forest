@@ -31,8 +31,13 @@ async function load() {
   }
 }
 function editText() {
-  draft.value = formText(form.value!)
-  textMode.value = true
+  error.value = ''
+  try {
+    draft.value = formText(form.value!)
+    textMode.value = true
+  } catch (e) {
+    failure(e)
+  }
 }
 async function save() {
   saving.value = true

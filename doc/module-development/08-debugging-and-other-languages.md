@@ -14,6 +14,7 @@
 | `Denied` | 调用方 uses、目标 callers、配置 readers/writers，以及实际 caller |
 | `LifecycleRestricted` | create/destroy 中执行了禁止的操作 |
 | `QueueFull` | 模块请求/输入额度、持锁与等待关系、未完成任务数量 |
+| `InputTooLarge { max_bytes }` | 输入编码后超过目标总额度，按返回字节上限缩小输入 |
 | `InputContract` | 调用输入和 uses/目标 Schema 是否一致 |
 | `OutputContract` | 实际返回值、调用方解码类型、完整错误分支是否一致 |
 | `ExecutionFailed` 或 Failed | trap、panic、借用冲突、错误 ABI，及相关宿主日志 |
@@ -21,7 +22,7 @@
 | 重载一直 Waiting，模块仍 Serving | 目标集合尚未同时静止；可取消请求或明确选择 Force |
 | 已提交后停在 Creating / Releasing | 候选初始化、明确的宿主操作等待及必要资源收尾 |
 
-普通模块返回 `Err(E)` 是正常的类型化结果，不等于模块已 Failed。QueueFull 表示没有接纳本次提交；成功 send 也不能当作目标完成的证据。
+普通模块返回 `Err(E)` 是正常的类型化结果。`QueueFull` 和 `InputTooLarge` 表示本次提交未被接纳。成功的 send 只确认接纳。
 
 ## 2. 使用已有观察入口
 
@@ -34,6 +35,8 @@ WebUI 可查看模块阶段、请求占用、接口排队、声明依赖、日�
 ## 3. 日志和错误数据
 
 模块错误通过返回 E 表达；日志补充阶段与诊断。生命周期失败由宿主保留 `InstanceFailure::Lifecycle { phase, schema, error }`，调度失败由 `InstanceFailure::Dispatch` 表达。字符串展示不是新的错误协议。
+
+宿主自动为所有模块记录生命周期、任务与错误。用 `host::log` 补充只有模块知道的阶段，调试台可按级别过滤。接口内的日志自动带有任务编号，可以在「在途任务」按需查看输入。Agent 另记群号、运行编号、模型轮次和工具名，OneBot 另记动作和回执状态。
 
 外层调度异常定义见 [forest-protocol](../../crates/forest-protocol/src/lib.rs)，宿主资源错误见 [service.rs](../../crates/forest-protocol/src/service.rs)。当前没有通用的“错误即自动重试”机制，具体重试还需考虑已经发生的副作用。
 
@@ -71,7 +74,7 @@ poll 的 Step 为以下分支之一：
 | `Pending` | 来宾任务挂起，等待唤醒 |
 | `Output(Value)` | 普通接口完成，Value 包含完整 Result |
 | `Lifecycle(Result<(), Value>)` | create/destroy 完成，错误符合该实例生命周期 Schema |
-| `FrameTooLarge` | 输出无法由 wasm32 帧长度表达 |
+| `FrameTooLarge` | 帧长度无法表达或 ABI 缓冲区分配失败 |
 
 输入由宿主调用 guest alloc 分配并复制，在入口返回后归还；输出由来宾分配，宿主复制解码后调用 guest free。Force/trap 后不再执行任何来宾辅助函数。
 
@@ -102,6 +105,6 @@ Schema 的公开文本可用于生成语言本地 DTO，参数与返回值仍编
 
 ABI 没有版本协商。语言绑定应对齐当前协议定义和运行时，实现完整的帧、唤醒及内存规则。帧可表示的最大长度为 u32 上限，实际还受内存和队列额度约束。
 
-FrameTooLarge 表示编码长度无法表达，不是所有内存不足的统一结果。来宾分配触及实例内存配额仍可能导致 trap；不能根据传输长度上限推断一次分配必定成功。
+`FrameTooLarge` 覆盖 SDK 的帧编码和宿主结果缓冲区分配。模块自己的分配仍受实例配额约束，失败时可能触发 trap。
 
 当前仓库提供现成 Rust SDK；其他语言的可用实现需要按以上边界自行编写和验证。[运行时 ABI 说明](../13-runtime-and-sdk.md#4-固定-abi)与 [SDK 源码](../../crates/forest-sdk/src/lib.rs)可作为实现入口。

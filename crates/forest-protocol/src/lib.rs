@@ -39,8 +39,10 @@ pub enum DispatchError {
     Interrupted,
     #[error("host has stopped")]
     HostStopped,
-    #[error("encoded data exceeds the wasm32 frame length")]
+    #[error("ABI frame exceeds the length representation or available memory")]
     FrameTooLarge,
+    #[error("request input exceeds the admission limit of {max_bytes} bytes")]
+    InputTooLarge { max_bytes: i64 },
 }
 
 pub type DispatchResult<T> = Result<T, DispatchError>;

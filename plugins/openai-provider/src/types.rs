@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 pub const OBJECT: &str = "/module/openai-provider";
 pub const COMPLETE: &str = "/complete";
 pub const CAPABILITIES: &str = "/capabilities";
+pub const GROUP_CAPABILITIES: &str = "/group/capabilities";
+pub const GROUP_COMPLETE: &str = "/group/complete";
 pub const SETTINGS: &str = "/settings";
+pub const GROUP_OVERRIDES: &str = "/group-overrides";
 
 #[derive(Clone, Debug, Default, DeriveSchema, DeriveValue)]
 pub struct Request {
@@ -157,6 +160,19 @@ pub struct Capabilities {
     pub multimodal: bool,
 }
 
+#[derive(Debug, DeriveSchema, DeriveValue)]
+pub struct GroupRequest {
+    pub group_id: i64,
+    pub capabilities: Capabilities,
+    pub request: Request,
+}
+
+#[derive(Debug, PartialEq, Eq, DeriveSchema, DeriveValue)]
+pub enum GroupError {
+    Provider(Error),
+    ModelChanged,
+}
+
 #[derive(Clone, Serialize, Deserialize, DeriveSchema, DeriveValue)]
 pub struct Settings {
     /// Full Chat Completions endpoint, not a base URL to be guessed at runtime.
@@ -166,6 +182,50 @@ pub struct Settings {
     pub multimodal: bool,
     pub output_limit: OutputLimit,
     pub reasoning_effort: Option<String>,
+}
+
+#[derive(Default, DeriveSchema, DeriveValue)]
+pub struct GroupOverride {
+    pub connection: Option<Connection>,
+    pub model: Option<String>,
+    pub multimodal: Option<bool>,
+    pub output_limit: Option<OutputLimit>,
+    pub reasoning_effort: Option<ReasoningEffortOverride>,
+}
+
+#[derive(DeriveSchema, DeriveValue)]
+pub struct Connection {
+    pub endpoint: String,
+    pub api_key: String,
+}
+
+#[derive(DeriveSchema, DeriveValue)]
+pub enum ReasoningEffortOverride {
+    Disabled,
+    Effort(String),
+}
+
+impl GroupOverride {
+    pub(crate) fn resolve(self, default: &Settings) -> Settings {
+        let (endpoint, api_key) = match self.connection {
+            Some(connection) => (connection.endpoint, connection.api_key),
+            None => (default.endpoint.clone(), default.api_key.clone()),
+        };
+        Settings {
+            endpoint,
+            api_key,
+            model: self.model.unwrap_or_else(|| default.model.clone()),
+            multimodal: self.multimodal.unwrap_or(default.multimodal),
+            output_limit: self
+                .output_limit
+                .unwrap_or_else(|| default.output_limit.clone()),
+            reasoning_effort: match self.reasoning_effort {
+                None => default.reasoning_effort.clone(),
+                Some(ReasoningEffortOverride::Disabled) => None,
+                Some(ReasoningEffortOverride::Effort(value)) => Some(value),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, DeriveSchema, DeriveValue)]

@@ -1,6 +1,37 @@
 use super::*;
 
 impl Probe {
+    pub(super) async fn force_delivery(
+        self: Rc<Self>,
+        _: CallContext,
+        (send, value): (bool, i64),
+    ) -> Result<Result<i64, String>, DispatchError> {
+        let target = "/core/probe".parse().unwrap();
+        let interface = "/observe".parse().unwrap();
+        if send {
+            host::send_force(target, interface, &value).await?;
+            Ok(Ok(value))
+        } else {
+            host::call_force(target, interface, &value).await
+        }
+    }
+
+    pub(super) async fn http_body(
+        self: Rc<Self>,
+        _: CallContext,
+        length: i64,
+    ) -> Result<(), DispatchError> {
+        let _ = host::http_request(HttpRequest {
+            method: "POST".into(),
+            url: "http://127.0.0.1:1/".into(),
+            headers: vec![],
+            body: vec![0; length as usize],
+            timeout_ms: Some(500),
+        })
+        .await?;
+        Ok(())
+    }
+
     pub(super) async fn activated(self: Rc<Self>, _: CallContext, _: ()) -> Result<(), String> {
         Self::observe(600).await?;
         Self::observe(601).await

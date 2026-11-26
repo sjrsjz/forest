@@ -16,16 +16,16 @@ impl Core {
                 caller: "/system/lifecycle".parse().unwrap(),
             },
         };
-        Request {
-            binding: Binding::Instance,
-            bytes: abi::encode(&invocation).expect("activation control frame"),
+        let bytes = abi::encode(&invocation).expect("activation control frame");
+        self.wasm_request(
+            instance.object.clone(),
+            Binding::Instance,
             invocation,
-            admission: budget.activation(),
-            outcome: Outcome::Send {
-                logs: self.logs.clone(),
-                object: instance.object.clone(),
-            },
-        }
+            bytes,
+            budget.activation(),
+            Outcome::Send,
+            None,
+        )
     }
 
     pub(crate) fn check_callback(
@@ -71,11 +71,6 @@ impl Core {
             },
         };
         let bytes = abi::encode(&invocation).map_err(|_| DispatchError::FrameTooLarge)?;
-        // A notification larger than the entire configured input capacity cannot
-        // become admissible by waiting. Reject it before registering a waiter.
-        if bytes.len() > self.options.max_input_bytes {
-            return Err(DispatchError::QueueFull);
-        }
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
@@ -89,16 +84,15 @@ impl Core {
                 };
                 match slot.budget.reserve_notification(bytes.len()) {
                     Ok(admission) => {
-                        live.enqueue(Request {
-                            binding: Binding::Instance,
+                        live.enqueue(self.wasm_request(
+                            instance.object.clone(),
+                            Binding::Instance,
                             invocation,
                             bytes,
                             admission,
-                            outcome: Outcome::Send {
-                                logs: self.logs.clone(),
-                                object: instance.object.clone(),
-                            },
-                        });
+                            Outcome::Send,
+                            None,
+                        ));
                         return Ok(());
                     }
                     Err(DispatchError::QueueFull) => {}
@@ -160,51 +154,18 @@ impl Core {
                     };
                     let bytes =
                         abi::encode(&invocation).map_err(|_| DispatchError::FrameTooLarge)?;
-                    let accepted = Request {
-                        binding: Binding::Object,
-                        admission: slot.budget.reserve(bytes.len())?,
-                        bytes,
+                    let admission = slot.budget.reserve(bytes.len())?;
+                    let accepted = self.wasm_request(
+                        object.clone(),
+                        Binding::Object,
                         invocation,
-                        outcome: Outcome::Send {
-                            logs: self.logs.clone(),
-                            object: object.clone(),
-                        },
-                    };
-                    match &mut slot.state {
-                        State::Serving(live) => live.enqueue(accepted),
-                        State::Stopping {
-                            after:
-                                After::Change {
-                                    inbox: Ingress::Deferred(queue),
-                                    ..
-                                },
-                            ..
-                        }
-                        | State::Destroying {
-                            after:
-                                After::Change {
-                                    inbox: Ingress::Deferred(queue),
-                                    ..
-                                },
-                            ..
-                        }
-                        | State::Releasing {
-                            after:
-                                After::Change {
-                                    inbox: Ingress::Deferred(queue),
-                                    ..
-                                },
-                            ..
-                        }
-                        | State::Staged {
-                            inbox: Ingress::Deferred(queue),
-                            ..
-                        }
-                        | State::Creating {
-                            inbox: Ingress::Deferred(queue),
-                            ..
-                        } => queue.push_back(accepted),
-                        _ => return Err(DispatchError::Unavailable(object.clone())),
+                        bytes,
+                        admission,
+                        Outcome::Send,
+                        None,
+                    );
+                    if !slot.state.enqueue(accepted) {
+                        return Err(DispatchError::Unavailable(object.clone()));
                     }
                     Ok(())
                 })();

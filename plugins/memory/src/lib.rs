@@ -16,7 +16,7 @@ mod reranker;
 mod store;
 pub mod types;
 use content::*;
-use forest_protocol::{manifest::callers, *};
+use forest_protocol::{manifest::callers, service::LogLevel, *};
 use forest_sdk::{Handlers, Module, host};
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 use store::*;
@@ -160,10 +160,22 @@ impl Memory {
         Ok(())
     }
     async fn recall(self: Rc<Self>, _: CallContext, id: MemoryId) -> Result<Region, Error> {
+        let origin = format!("group={} sequence={}", id.group, id.sequence);
+        let _ = host::log(LogLevel::Trace, format!("{origin} recall seed search")).await;
         let mut units = store::read(&[id], false).await?;
         let unit = units.pop().ok_or(Error::NotFound)?;
         let seeds = self.seeds(&unit).await?;
-        self.region(seeds).await
+        let region = self.region(seeds).await?;
+        let _ = host::log(
+            LogLevel::Debug,
+            format!(
+                "{origin} recall completed seeds={} units={}",
+                region.seeds.len(),
+                region.units.len()
+            ),
+        )
+        .await;
+        Ok(region)
     }
     async fn rebuild(self: Rc<Self>, _: CallContext, _: ()) -> Result<(), Error> {
         let _guard = host::lock("/index-writer".parse().unwrap()).await?;

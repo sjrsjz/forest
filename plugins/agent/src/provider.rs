@@ -3,9 +3,8 @@ use forest_serde::{DeriveSchema, DeriveValue};
 use serde::{Deserialize, Serialize};
 
 pub const OBJECT: &str = "/module/openai-provider";
-pub const COMPLETE: &str = "/complete";
-pub const CAPABILITIES: &str = "/capabilities";
-pub const SETTINGS: &str = "/settings";
+pub const GROUP_CAPABILITIES: &str = "/group/capabilities";
+pub const GROUP_COMPLETE: &str = "/group/complete";
 
 #[derive(Clone, Debug, Default, DeriveSchema, DeriveValue)]
 pub struct Request {
@@ -157,36 +156,17 @@ pub struct Capabilities {
     pub multimodal: bool,
 }
 
-#[derive(Clone, Serialize, Deserialize, DeriveSchema, DeriveValue)]
-pub struct Settings {
-    /// Full Chat Completions endpoint, not a base URL to be guessed at runtime.
-    pub endpoint: String,
-    pub api_key: String,
-    pub model: String,
-    pub multimodal: bool,
-    pub output_limit: OutputLimit,
-    pub reasoning_effort: Option<String>,
+#[derive(Debug, DeriveSchema, DeriveValue)]
+pub struct GroupRequest {
+    pub group_id: i64,
+    pub capabilities: Capabilities,
+    pub request: Request,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize, DeriveSchema, DeriveValue)]
-pub enum OutputLimit {
-    #[default]
-    ProviderDefault,
-    CompletionTokens(i64),
-    Tokens(i64),
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            endpoint: "https://api.openai.com/v1/chat/completions".into(),
-            api_key: String::new(),
-            model: String::new(),
-            multimodal: false,
-            output_limit: OutputLimit::ProviderDefault,
-            reasoning_effort: None,
-        }
-    }
+#[derive(Debug, PartialEq, Eq, DeriveSchema, DeriveValue)]
+pub enum GroupError {
+    Provider(Error),
+    ModelChanged,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, DeriveSchema, DeriveValue)]

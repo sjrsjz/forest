@@ -1,6 +1,73 @@
 use super::*;
 
 #[tokio::test(flavor = "current_thread")]
+async fn force_delivery_waits_for_capacity_then_preserves_send_and_call_semantics() {
+    let temp = tempfile::tempdir().unwrap();
+    let scheduler = Scheduler::in_memory(RuntimeOptions {
+        data_directory: temp.path().join("data"),
+        max_requests: 1,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let (mut entered, gate) = gated_observe(&scheduler);
+    let object = "/module/probe-a";
+    let probe = scheduler
+        .package(package(temp.path(), "force", object, false))
+        .await
+        .unwrap();
+    scheduler.load(probe).await.unwrap();
+
+    for (send, value) in [(false, 2i64), (true, 3)] {
+        scheduler
+            .send(
+                "/module/test".parse().unwrap(),
+                "/core/probe".parse().unwrap(),
+                "/observe".parse().unwrap(),
+                &1i64,
+            )
+            .unwrap();
+        assert_eq!(entered.recv().await, Some(1));
+
+        let input = (send, value);
+        let mut delivery = std::pin::pin!(
+            scheduler.call::<_, Result<Result<i64, String>, DispatchError>>(
+                "/user/test".parse().unwrap(),
+                object.parse().unwrap(),
+                "/force".parse().unwrap(),
+                &input,
+            )
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), &mut delivery)
+                .await
+                .is_err()
+        );
+        gate.add_permits(1);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), entered.recv())
+                .await
+                .unwrap(),
+            Some(value)
+        );
+        if !send {
+            assert!(futures::poll!(&mut delivery).is_pending());
+            gate.add_permits(1);
+        }
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), delivery)
+                .await
+                .unwrap(),
+            Ok(Ok(Ok(value)))
+        );
+        if send {
+            gate.add_permits(1);
+        }
+    }
+    scheduler.shutdown(StopMode::Drain).await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn activation_has_its_own_admission_and_can_await_without_blocking_handlers() {
     let temp = tempfile::tempdir().unwrap();
     let scheduler = Scheduler::in_memory(RuntimeOptions {
@@ -153,6 +220,70 @@ async fn cyclic_event_subscriptions_preserve_the_issuing_identity_and_contracts(
     );
     scheduler.shutdown(StopMode::Drain).await.unwrap();
     store.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn frame_allocation_failure_leaves_the_guest_available() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const MIB: usize = 1024 * 1024;
+    let temp = tempfile::tempdir().unwrap();
+    let scheduler = Scheduler::in_memory(RuntimeOptions {
+        data_directory: temp.path().join("data"),
+        memory_bytes: 10 * MIB,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    observe(&scheduler);
+    let object = "/module/probe-a";
+    let loaded = scheduler
+        .package(package(temp.path(), "low-memory", object, false))
+        .await
+        .unwrap();
+    scheduler.load(loaded).await.unwrap();
+    let result: Result<(), DispatchError> = scheduler
+        .call(
+            "/user/test".parse().unwrap(),
+            object.parse().unwrap(),
+            "/http-body".parse().unwrap(),
+            &((6 * MIB) as i64),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result, Err(DispatchError::FrameTooLarge));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read(&mut [0; 2048]).await.unwrap();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            10 * MIB
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+        socket.write_all(&vec![0; 10 * MIB]).await.unwrap();
+    });
+    let result: Result<String, String> = scheduler
+        .call(
+            "/user/test".parse().unwrap(),
+            object.parse().unwrap(),
+            "/http".parse().unwrap(),
+            &url,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        result.unwrap_err(),
+        DispatchError::FrameTooLarge.to_string()
+    );
+    server.await.unwrap();
+    assert_eq!(
+        call::<_, String>(&scheduler, object, "/echo", &"ready".to_owned()).await,
+        "ready"
+    );
+    scheduler.shutdown(StopMode::Drain).await.unwrap();
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -6,7 +6,7 @@ pub mod media;
 mod world;
 
 use contract::{Error, Invocation};
-use forest_protocol::{manifest::callers, *};
+use forest_protocol::{manifest::callers, service::LogLevel, *};
 use forest_sdk::{Handlers, Module, host};
 use forest_serde::{DeriveSchema, DeriveValue};
 use serde::{Deserialize, Serialize};
@@ -191,11 +191,25 @@ impl Renderer {
                 blob.map_err(|e| Error::Execution(format!("{e:?}")))?.bytes,
             );
         }
+        let _ = host::log(
+            LogLevel::Trace,
+            format!(
+                "Typst render source_bytes={} images={}",
+                request.source.len(),
+                images.len()
+            ),
+        )
+        .await;
         // No host I/O occurs inside Typst's synchronous World callbacks.
         let rendered = world::render(&self.fonts, &self.settings, request.source, images);
         // Retain no compilation graph across unrelated document requests.
         typst::comemo::evict(0);
         let (pages, warnings) = rendered?;
+        let _ = host::log(
+            LogLevel::Debug,
+            format!("Typst rendered {} pages", pages.len()),
+        )
+        .await;
         let mut answer = Answer {
             pages: Vec::new(),
             warnings,

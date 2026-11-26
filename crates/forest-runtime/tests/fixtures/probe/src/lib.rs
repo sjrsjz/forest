@@ -115,6 +115,7 @@ impl Module for Probe {
                 Self::chain,
             )
             .with("/echo".parse().unwrap(), policy(), Self::echo)
+            .with("/force".parse().unwrap(), policy(), Self::force_delivery)
             .with("/payload".parse().unwrap(), policy(), Self::payload)
             .with("/serial".parse().unwrap(), policy(), Self::serial)
             .with("/serial-alt".parse().unwrap(), policy(), Self::serial)
@@ -131,6 +132,7 @@ impl Module for Probe {
             .with("/spin".parse().unwrap(), policy(), Self::spin)
             .with("/file".parse().unwrap(), policy(), Self::file)
             .with("/http".parse().unwrap(), policy(), Self::http)
+            .with("/http-body".parse().unwrap(), policy(), Self::http_body)
             .with("/ws".parse().unwrap(), policy(), Self::ws)
             .with(
                 "/http-deadline".parse().unwrap(),

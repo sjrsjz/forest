@@ -1,0 +1,2 @@
+schema T0 = map i64 => {connection: optional {api_key: string, endpoint: string}, model: optional string, multimodal: optional bool, output_limit: optional variant {CompletionTokens(i64), ProviderDefault, Tokens(i64)}, reasoning_effort: optional variant {Disabled, Effort(string)}};
+export T0;

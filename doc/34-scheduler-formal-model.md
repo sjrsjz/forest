@@ -187,7 +187,7 @@ $$
 \sum_{r\in B_m}charge(r)\leq limitBytes_m
 $$
 
-charge 为接纳时计入预算的输入大小。重载不重置稳定对象的这笔账目。容量不足直接返回 QueueFull；不存在“先在无限队列等容量”的隐含步骤。
+charge 为接纳时计入预算的输入大小。重载沿用稳定对象的这笔账目。charge 超过总字节额度时返回 `InputTooLarge { max_bytes }`。charge 符合上限而当前容量不足时返回 `QueueFull`。两种结果均在接纳转移前确定。
 
 ### 5.2 call
 
@@ -328,7 +328,7 @@ Input_{old}\preceq Input_{new},
 \qquad Output_{new}\preceq Output_{old}
 $$
 
-$\preceq$ 为 Schema 子类型关系，Output 包括完整的模块 Result。配置保持原有键集合与等价 Schema，默认值可以更新，全部当前值保留。
+$\preceq$ 为 Schema 子类型关系，Output 包括完整的模块 Result。配置保留已有键及其等价 Schema 和当前值，允许更新默认值或追加带默认值的键。
 
 所有组内候选按同一预期目录检查，不能逐包只针对旧目录检查。组外使用者也必须得到它们声明的契约。类型兼容不证明实现行为相同，也不是跨多次调用的版本事务。
 

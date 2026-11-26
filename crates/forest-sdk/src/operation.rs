@@ -134,7 +134,14 @@ impl<T: DeserializeOwned> Future for Operation<DispatchResult<T>> {
             length <= abi::MAX_FRAME_BYTES,
             "host result exceeds ABI frame limit"
         );
-        let mut bytes = vec![0; length];
+        let mut bytes = Vec::new();
+        if bytes.try_reserve_exact(length).is_err() {
+            unregister(task, id);
+            unsafe { imports::operation_release(id) };
+            this.state = State::Done;
+            return Poll::Ready(Err(DispatchError::FrameTooLarge));
+        }
+        bytes.resize(length, 0);
         unsafe { imports::operation_take(id, bytes.as_mut_ptr() as u32, length as u32) };
         unregister(task, id);
         this.state = State::Done;

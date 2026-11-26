@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use forest_serde::adt::AsValue;
 use forest_util::token::Token;
@@ -98,10 +98,9 @@ impl ConfigStore {
             .await?
     }
 
-    /// Installs new defaults for an existing entity atomically. Key sets and
-    /// schemas stay equivalent; current values are preserved, including values
-    /// that happen to equal the previous default. This is a host metadata write.
-    pub async fn update_defaults(
+    /// Installs declarations atomically. Existing keys and schemas are retained,
+    /// and newly declared keys start at their default value.
+    pub async fn update_declarations(
         &self,
         entity: &Token,
         declarations: impl IntoIterator<Item = Declaration>,
@@ -115,31 +114,44 @@ impl ConfigStore {
                 let mut existing = sql::entries(&transaction, &entity)?
                     .into_iter()
                     .collect::<std::collections::BTreeMap<_, _>>();
-                if existing.len() != declarations.len() {
-                    return Err(ConfigError::DeclarationMismatch { entity });
-                }
-                for declaration in declarations {
-                    let entry = existing.remove(&declaration.key).ok_or_else(|| {
-                        ConfigError::DeclarationMismatch {
-                            entity: entity.clone(),
-                        }
-                    })?;
-                    if !entry.schema.subof(&declaration.schema)
-                        || !declaration.schema.subof(&entry.schema)
-                    {
-                        return Err(ConfigError::KeyTypeMismatch {
-                            entity,
-                            key: declaration.key,
-                        });
+                let mut keys = BTreeSet::new();
+                for Declaration {
+                    key,
+                    schema,
+                    default,
+                } in declarations
+                {
+                    if !keys.insert(key.clone()) {
+                        return Err(ConfigError::DuplicateKey { key });
                     }
-                    if entry.default != declaration.default {
+                    let Some(entry) = existing.remove(&key) else {
+                        let value = default.clone();
+                        sql::insert_entry(
+                            &transaction,
+                            &entity,
+                            &key,
+                            &Entry {
+                                schema,
+                                default,
+                                value,
+                            },
+                        )?;
+                        continue;
+                    };
+                    if !entry.schema.subof(&schema) || !schema.subof(&entry.schema) {
+                        return Err(ConfigError::KeyTypeMismatch { entity, key });
+                    }
+                    if entry.default != default {
                         sql::write_default(
                             &transaction,
                             &entity,
-                            &declaration.key,
-                            &serde_json::to_string(&declaration.default)?,
+                            &key,
+                            &serde_json::to_string(&default)?,
                         )?;
                     }
+                }
+                if !existing.is_empty() {
+                    return Err(ConfigError::DeclarationMismatch { entity });
                 }
                 transaction.commit()?;
                 Ok::<_, ConfigError>(())

@@ -3,7 +3,7 @@ use forest_onebot::{
     Status,
     action::{self, Action},
 };
-use forest_protocol::service::{WebSocketMessage, WebSocketSend};
+use forest_protocol::service::{LogLevel, WebSocketMessage, WebSocketSend};
 use futures::future::{Either, select};
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,11 @@ impl Adapter {
             &serde_json::json!({"action": A::NAME, "params": action, "echo": key}),
         )
         .map_err(|e| OneBotError::Encode(e.to_string()))?;
+        let _ = host::log(
+            LogLevel::Trace,
+            format!("OneBot action={} echo={key} sending", A::NAME),
+        )
+        .await;
         // One deadline covers both sending and waiting for the matching receipt.
         let exchange = Box::pin(async {
             host::ws_send(WebSocketSend {
@@ -64,6 +69,21 @@ impl Adapter {
         }
         let response: Response =
             serde_json::from_slice(&bytes).map_err(|e| OneBotError::Decode(e.to_string()))?;
+        let level = if response.retcode == 0 {
+            LogLevel::Trace
+        } else {
+            LogLevel::Debug
+        };
+        let _ = host::log(
+            level,
+            format!(
+                "OneBot action={} echo={key} receipt status={:?} retcode={}",
+                A::NAME,
+                response.status,
+                response.retcode
+            ),
+        )
+        .await;
         match (response.status, response.retcode) {
             (Status::Ok, 0) => serde_json::from_value(response.data)
                 .map_err(|e| OneBotError::Decode(e.to_string())),

@@ -14,6 +14,8 @@
 |---|---|---|
 | `/capabilities` | `()` | `Result<Capabilities, Error>` |
 | `/complete` | `Request` | `Result<Completion, Error>` |
+| `/group/capabilities` | `i64` 群号 | `Result<Capabilities, Error>` |
+| `/group/complete` | `GroupRequest` | `Result<Completion, GroupError>` |
 
 ```rust
 struct Request {
@@ -21,7 +23,15 @@ struct Request {
     tools: Vec<Tool>,
     tool_choice: Option<ToolChoice>,
 }
+
+struct GroupRequest {
+    group_id: i64,
+    capabilities: Capabilities,
+    request: Request,
+}
 ```
+
+Agent 先用当前群号读取能力，再把群号、读取到的能力和完整请求交给 `/group/complete`。同一次工作内的工具续轮沿用该模型选择。若热重载改变了该群的模型名或图片能力，Provider 返回 `GroupError::ModelChanged`，本次请求在发出 HTTP 前结束。默认入口始终使用 `/settings`。
 
 Message 是明确的 System、Developer、User、Assistant、Tool 枚举，发送时序列化为原生 `role` 结构。User 与 Tool 的内容都可以是文字或有序的 text/image_url 内容块，图片地址支持服务可读 URL 或临时 data URL。Provider 不获取受管媒体文件；调用者完成资源解析后提供合法图片输入。工具图片由 Context 投影，Provider 仅按原内容编码，不更改角色或插入 User 消息。
 
@@ -61,6 +71,22 @@ output_limit 是显式枚举：ProviderDefault 不发输出限制；CompletionTo
 Settings 是实例内不可变值。更改配置后通过已有热重载生效，旧调用保留旧连接与模型设置，新实例读取新配置。运行时继续沿用普通 Drain/AtYield/Force，没有新的任务目录或 Provider 专属生命周期。
 
 管理端选择本模块 → 配置表 → `/settings` → 编辑，即可通过 Schema 表单修改上述字段。`output_limit` 先选择 ProviderDefault、CompletionTokens 或 Tokens；后两项填写整数上限。`reasoning_effort` 勾选自定义时填写供应商支持的值，取消勾选则不发送该参数。保存后显式重载本模块生效，不需要编辑配置文件。
+
+### 分群覆盖
+
+管理端选择 `/module/openai-provider` → 配置表 → `/group-overrides` → 编辑，点击「添加一项」，在键栏填写群号，然后勾选要覆盖的字段。未勾选的字段继承 `/settings`。移除一项可让该群全部回到默认配置。保存后重载 Provider 生效。
+
+| 字段 | 覆盖方式 |
+|---|---|
+| `model` | 使用指定聊天模型 |
+| `multimodal` | 开启或关闭发给聊天模型的图片 |
+| `connection` | 一并填写 endpoint 与 API Key |
+| `output_limit` | 选择请求使用的上限字段，或通过 `ProviderDefault` 使用 API 默认值 |
+| `reasoning_effort` | 用 `Effort` 指定值，或用 `Disabled` 省略该参数 |
+
+例如只为一个群选用视觉模型，可以在群号对应项勾选 `model` 和 `multimodal`。嵌入与重排使用各自模块的配置。
+
+已有实例首次升级需要一并更新宿主、WebUI、Provider 和 Agent。新版宿主用空映射初始化 `/group-overrides`，现有 `/settings` 值保留。升级后的配置编辑只需重载 Provider。
 
 ## 4. 错误
 

@@ -1,4 +1,5 @@
-use crate::{InstanceFailure, LifecyclePhase};
+use crate::TaskPhase;
+use crate::{InstanceFailure, LifecyclePhase, LogWriter};
 use crate::{
     core::{Core, Instance, Started, StopMode},
     ready::TaskSignal,
@@ -7,6 +8,7 @@ use crate::{
 };
 use forest_protocol::{
     abi::{self, Step},
+    service::LogLevel,
     *,
 };
 use std::{
@@ -52,6 +54,14 @@ pub(crate) fn spawn(core: Arc<Core>, instance: Arc<Instance>) -> PreparedDriver 
     let (activate, activation) = oneshot::channel();
     tokio::spawn(async move {
         let mut ready = Some(ready);
+        core.logs.write(
+            LogLevel::Debug,
+            instance.object.clone(),
+            format!(
+                "instance {} preparing resources and Wasm store",
+                instance.id
+            ),
+        );
         let resources = core.services.mount(&instance.package.manifest).await;
         let result = match &resources {
             Ok(resources) => {
@@ -103,11 +113,7 @@ pub(crate) fn spawn(core: Arc<Core>, instance: Arc<Instance>) -> PreparedDriver 
         for task in retired {
             instance.mailbox.retire(task.signal.id);
             let Started { request, .. } = task.started;
-            let crate::core::Request {
-                outcome, admission, ..
-            } = request;
-            outcome.settle(Err(error.clone()));
-            held.push(admission);
+            held.push(request.settle(Err(error.clone())));
         }
         instance.operations.finish().await;
         if let Ok(resources) = resources {
@@ -144,9 +150,15 @@ async fn run_guest(
         object: instance.object.clone(),
     })
     .map_err(fault)?;
-    lifecycle(&mut wasm, instance, initial.clone(), Begin::Create(&input))
-        .await
-        .map_err(Fault::from)?;
+    lifecycle(
+        &core.logs,
+        &mut wasm,
+        instance,
+        initial.clone(),
+        Begin::Create(&input),
+    )
+    .await
+    .map_err(Fault::from)?;
     instance.operations.finish_task(initial.id).await;
     instance.mailbox.retire(initial.id);
     let _ = ready
@@ -168,7 +180,14 @@ async fn run_guest(
     if matches!(decision, Activation::Discard) {
         core.abort_creation(instance);
         let cleanup = instance.mailbox.register(1);
-        let result = lifecycle(&mut wasm, instance, cleanup.clone(), Begin::Destroy).await;
+        let result = lifecycle(
+            &core.logs,
+            &mut wasm,
+            instance,
+            cleanup.clone(),
+            Begin::Destroy,
+        )
+        .await;
         instance.mailbox.retire(cleanup.id);
         return result.map_err(Fault::from);
     }
@@ -184,6 +203,10 @@ async fn run_guest(
             }
             Turn::Stop(mode) => break mode,
             Turn::Start(started) => {
+                started.request.task.log(
+                    LogLevel::Trace,
+                    format_args!("dispatched to instance {}", instance.id),
+                );
                 let signal = instance.mailbox.register(next);
                 next = next.checked_add(1).expect("task id exhaustion");
                 (
@@ -198,24 +221,31 @@ async fn run_guest(
                 if !core.may_resume(instance) {
                     continue;
                 }
-                (
-                    tasks.remove(&id).expect("live ready task"),
-                    TaskEntry::Resume,
-                )
+                let task = tasks.remove(&id).expect("live ready task");
+                task.started.request.task.phase(TaskPhase::Advancing);
+                (task, TaskEntry::Resume)
             }
         };
         instance.mailbox.consume_wake(task.signal.id);
         let frame = Frame {
             signal: task.signal.clone(),
-            context: task.started.request.invocation.context.clone(),
+            context: task.started.request.context.clone(),
+            dispatch: Some(task.started.request.task.id),
         };
         let begin = match fresh {
-            TaskEntry::New => Begin::Invoke(&task.started.request.bytes),
+            TaskEntry::New => Begin::Invoke(task.started.request.bytes.as_ref()),
             TaskEntry::Resume => Begin::Resume,
         };
         let result = wasm.advance(frame, begin).await;
         match result {
             Ok(Step::Pending) => {
+                if matches!(fresh, TaskEntry::New) {
+                    task.started
+                        .request
+                        .task
+                        .log(LogLevel::Trace, format_args!("suspended"));
+                }
+                task.started.request.task.phase(TaskPhase::Waiting);
                 tasks.insert(task.signal.id, task);
             }
             Ok(Step::Output(value)) if value.check(&task.started.output, false) => {
@@ -237,6 +267,12 @@ async fn run_guest(
                         Ok(_) => DispatchError::OutputContract,
                     }
                 };
+                if !matches!(error, DispatchError::Interrupted) {
+                    task.started.request.task.log(
+                        LogLevel::Error,
+                        format_args!("faulted instance {}", instance.id),
+                    );
+                }
                 tasks.insert(task.signal.id, task);
                 return Err(Fault {
                     error: error.into(),
@@ -257,11 +293,7 @@ async fn run_guest(
     for (_, task) in tasks {
         instance.mailbox.retire(task.signal.id);
         let Started { request, .. } = task.started;
-        let crate::core::Request {
-            outcome, admission, ..
-        } = request;
-        outcome.settle(Err(DispatchError::Interrupted));
-        held.push(admission);
+        held.push(request.settle(Err(DispatchError::Interrupted)));
     }
     core.reject_old_queue(instance, &DispatchError::Interrupted);
     instance.operations.quiesce().await;
@@ -271,7 +303,14 @@ async fn run_guest(
         return Ok(());
     }
     let cleanup = instance.mailbox.register(next);
-    let result = lifecycle(&mut wasm, instance, cleanup.clone(), Begin::Destroy).await;
+    let result = lifecycle(
+        &core.logs,
+        &mut wasm,
+        instance,
+        cleanup.clone(),
+        Begin::Destroy,
+    )
+    .await;
     instance.mailbox.retire(cleanup.id);
     result.map_err(Fault::from)
 }
@@ -288,10 +327,12 @@ fn own_frame(instance: &Instance, signal: Arc<TaskSignal>) -> Frame {
             origin: instance.object.clone().into(),
             caller: instance.object.clone(),
         },
+        dispatch: None,
     }
 }
 
 async fn lifecycle(
+    logs: &LogWriter,
     wasm: &mut Wasm,
     instance: &Instance,
     signal: Arc<TaskSignal>,
@@ -302,6 +343,11 @@ async fn lifecycle(
         Begin::Destroy => LifecyclePhase::Destroy,
         _ => unreachable!("lifecycle begins with create or destroy"),
     };
+    logs.write(
+        LogLevel::Debug,
+        instance.object.clone(),
+        format!("instance {} {phase} started", instance.id),
+    );
     instance.mailbox.consume_wake(signal.id);
     let mut step = wasm
         .advance(own_frame(instance, signal.clone()), begin)
@@ -309,7 +355,14 @@ async fn lifecycle(
         .map_err(|error| fault(error).error)?;
     loop {
         match step {
-            Step::Lifecycle(Ok(())) => return Ok(()),
+            Step::Lifecycle(Ok(())) => {
+                logs.write(
+                    LogLevel::Debug,
+                    instance.object.clone(),
+                    format!("instance {} {phase} completed", instance.id),
+                );
+                return Ok(());
+            }
             Step::Lifecycle(Err(error)) => {
                 let schema = &instance.package.manifest.lifecycle_error;
                 if !error.check(schema, false) {

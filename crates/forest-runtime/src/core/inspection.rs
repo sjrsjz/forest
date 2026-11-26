@@ -16,6 +16,8 @@ pub struct Inspector {
 pub enum InspectError {
     #[error("host stopped")]
     HostStopped,
+    #[error("task {0} has already left the scheduler")]
+    TaskNotFound(u64),
     #[error(transparent)]
     Configuration(#[from] forest_config::ConfigError),
 }
@@ -279,6 +281,20 @@ impl Scheduler {
     }
 }
 impl Inspector {
+    pub fn tasks(
+        &self,
+        object: Option<&Token>,
+        offset: usize,
+        limit: usize,
+    ) -> std::result::Result<crate::TaskPage, InspectError> {
+        let core = self.core.upgrade().ok_or(InspectError::HostStopped)?;
+        Ok(core.tasks.page(object, offset, limit))
+    }
+
+    pub fn task_payload(&self, id: u64) -> std::result::Result<TaskPayload, InspectError> {
+        let core = self.core.upgrade().ok_or(InspectError::HostStopped)?;
+        core.tasks.payload(id).ok_or(InspectError::TaskNotFound(id))
+    }
     pub fn logs(&self) -> std::result::Result<crate::LogReader, InspectError> {
         Ok(self.host()?.logs.reader())
     }

@@ -10,7 +10,7 @@ use forest_onebot::{
     forest::{self as onebot, OneBotError, SendGroupMessage, SentMessage},
     message::Segment,
 };
-use forest_protocol::{manifest::callers, *};
+use forest_protocol::{manifest::callers, service::LogLevel, *};
 use forest_sdk::{Handlers, Module, host};
 use forest_serde::{DeriveSchema, DeriveValue};
 use std::{collections::BTreeSet, rc::Rc};
@@ -99,6 +99,11 @@ impl Output {
     ) -> Result<DeliveryReport, Error> {
         let group_id = input.group_id;
         let messages = self.prepare_markdown(input).await?;
+        let _ = host::log(
+            LogLevel::Trace,
+            format!("group={group_id} prepared {} messages", messages.len()),
+        )
+        .await;
         let mut sent = Vec::new();
         for message in messages {
             let result = host::call::<_, Result<SentMessage, OneBotError>>(
@@ -116,6 +121,14 @@ impl Output {
             match result {
                 Ok(receipt) => sent.push(receipt),
                 Err(error) => {
+                    let _ = host::log(
+                        LogLevel::Debug,
+                        format!(
+                            "group={group_id} delivery stopped after {} receipts",
+                            sent.len()
+                        ),
+                    )
+                    .await;
                     return Ok(DeliveryReport {
                         sent,
                         outcome: Err(error),

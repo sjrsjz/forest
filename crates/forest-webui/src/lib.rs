@@ -4,6 +4,7 @@ mod configuration;
 mod form;
 mod logs;
 mod management;
+mod tasks;
 mod value;
 
 use anyhow::{Context, Result};
@@ -30,7 +31,10 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::{net::TcpListener, sync::watch};
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, watch},
+};
 use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
 
 pub struct Options {
@@ -53,6 +57,7 @@ struct App {
     packages: management::Packages,
     snapshots: Arc<watch::Receiver<Arc<RuntimeSnapshot>>>,
     closing: watch::Receiver<()>,
+    task_preview: Arc<Semaphore>,
 }
 
 impl Console {
@@ -75,11 +80,15 @@ impl Console {
             packages: management::Packages::new(&options.packages, manager).await?,
             snapshots: Arc::new(receiver),
             closing: closed,
+            task_preview: Arc::new(Semaphore::new(1)),
         };
         let api = Router::new()
             .route("/snapshot", get(snapshot))
             .route("/events", get(events))
             .route("/logs", get(logs::stream))
+            .route("/tasks", get(tasks::list))
+            .route("/tasks/{id}", get(tasks::preview))
+            .route("/tasks/{id}/input", get(tasks::download))
             .route("/config-entities", get(entities))
             .route("/config-keys", get(keys))
             .route("/config-entry", get(entry))
@@ -155,6 +164,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = match &self.0 {
             InspectError::HostStopped => StatusCode::SERVICE_UNAVAILABLE,
+            InspectError::TaskNotFound(_) => StatusCode::NOT_FOUND,
             InspectError::Configuration(
                 forest_config::ConfigError::UnknownEntity { .. }
                 | forest_config::ConfigError::UnknownKey { .. },

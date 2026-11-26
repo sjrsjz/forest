@@ -1,5 +1,5 @@
 use forest_config::{ConfigStore, Declaration};
-use forest_protocol::{SubjectPattern, Token, Value, manifest::callers};
+use forest_protocol::{AsValue, SubjectPattern, Token, Value, abi, manifest::callers};
 use forest_runtime::{NativeInterface, RuntimeOptions, Scheduler};
 use forest_serde::adt::{Schema, SchemaEnum};
 use forest_webui::{Console, Options};
@@ -62,6 +62,24 @@ async fn authenticated_inspection_is_read_only_and_stream_closes_on_shutdown() {
             },
         ))
         .unwrap();
+    let accepted = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (started, gate) = (accepted.clone(), release.clone());
+    scheduler
+        .register_native(NativeInterface::new(
+            "/core/test".parse().unwrap(),
+            "/inspectable".parse().unwrap(),
+            callers(vec![SubjectPattern::SelfModule]),
+            move |_, _: String| {
+                let (started, gate) = (started.clone(), gate.clone());
+                async move {
+                    started.notify_one();
+                    gate.notified().await;
+                    Ok::<_, String>(())
+                }
+            },
+        ))
+        .unwrap();
     let console = Console::bind(
         scheduler.inspector(),
         scheduler.module_manager(),
@@ -94,6 +112,9 @@ async fn authenticated_inspection_is_read_only_and_stream_closes_on_shutdown() {
         "snapshot",
         "events",
         "logs",
+        "tasks",
+        "tasks/1",
+        "tasks/1/input",
         "config-entities",
         "config-keys?object=/module/private",
         "config-entry?object=/module/private&key=/private/value",
@@ -163,6 +184,71 @@ async fn authenticated_inspection_is_read_only_and_stream_closes_on_shutdown() {
     assert!(snapshot["modules"].as_array().unwrap().is_empty());
     assert_eq!(snapshot["hosts"][0]["object"], "/core/runtime");
     assert_eq!(snapshot["hosts"][1]["object"], "/core/test");
+    let input = "test payload ".repeat(1024);
+    let live_request = {
+        let s = scheduler.clone();
+        let input = input.clone();
+        tokio::spawn(async move {
+            s.call::<_, Result<(), String>>(
+                "/core/test".parse().unwrap(),
+                "/core/test".parse().unwrap(),
+                "/inspectable".parse().unwrap(),
+                &input,
+            )
+            .await
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(5), accepted.notified())
+        .await
+        .unwrap();
+    let tasks_url = format!("{base}/api/inspect/tasks");
+    let list = client
+        .get(&tasks_url)
+        .header("Cookie", cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!list.contains("test payload"));
+    let page: serde_json::Value = serde_json::from_str(&list).unwrap();
+    assert_eq!(page["data"]["total"], 1);
+    let task = &page["data"]["tasks"][0];
+    assert_eq!(task["phase"], "advancing");
+    let task_url = format!("{tasks_url}/{}", task["id"].as_str().unwrap());
+    let preview = client
+        .get(&task_url)
+        .header("Cookie", cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preview.headers()["cache-control"], "no-store");
+    let preview: serde_json::Value = preview.json().await.unwrap();
+    assert_eq!(preview["text"], format!("{}…", &input[..2048]));
+    let download = client
+        .get(format!("{task_url}/input"))
+        .header("Cookie", cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.headers()["x-forest-frame"], "value");
+    assert_eq!(
+        abi::decode::<Value>(&download.bytes().await.unwrap()).unwrap(),
+        input.as_value()
+    );
+    release.notify_one();
+    assert_eq!(live_request.await.unwrap().unwrap(), Ok(()));
+    assert_eq!(
+        client
+            .get(task_url)
+            .header("Cookie", cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
     let host_entry: serde_json::Value = client
         .get(format!("{base}/api/inspect/config-entry"))
         .query(&[("object", "/core/runtime"), ("key", "/io")])
@@ -244,6 +330,7 @@ async fn authenticated_inspection_is_read_only_and_stream_closes_on_shutdown() {
         "/core/test".parse().unwrap(),
         "before subscription",
     );
+    let before = logs.reader().after(None).cursor;
     let response = client
         .get(format!("{base}/api/inspect/logs"))
         .header("Cookie", cookie)
@@ -275,7 +362,7 @@ async fn authenticated_inspection_is_read_only_and_stream_closes_on_shutdown() {
     let resumed = client
         .get(format!("{base}/api/inspect/logs"))
         .header("Cookie", cookie)
-        .header("Last-Event-ID", format!("{}:1", logs.reader().id()))
+        .header("Last-Event-ID", format!("{}:{before}", logs.reader().id()))
         .send()
         .await
         .unwrap();

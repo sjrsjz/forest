@@ -335,6 +335,81 @@ h3 {
   border-bottom: 1px solid var(--line);
   background: #fff;
 }
+.topbar-leading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.drawer-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 40px;
+  padding: 0 8px;
+}
+.drawer-toggle svg,
+.drawer-header svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.module-drawer {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: min(320px, calc(100% - 40px));
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: #f8f9fb;
+  color: inherit;
+  overflow: hidden;
+}
+.module-drawer[open] {
+  display: flex;
+  flex-direction: column;
+}
+.module-drawer::backdrop {
+  background: rgb(25 39 62 / 36%);
+}
+.drawer-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  background: #fff;
+  padding: 7px 10px 7px 16px;
+}
+.drawer-header h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.drawer-header button {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.module-drawer > .sidebar {
+  flex: 1;
+}
+.module-drawer .sidebar-objects {
+  overscroll-behavior: contain;
+}
+.module-drawer .sidebar-search :is(input, select) {
+  font-size: 16px;
+}
+.module-drawer .sidebar-search :is(input, select, button) {
+  min-height: 40px;
+}
 .split-pane {
   display: grid;
   min-width: 0;
@@ -1219,6 +1294,13 @@ h3 {
   align-self: flex-start;
   font-size: 11px;
 }
+.config-map-entry {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  margin: 0;
+  min-width: 0;
+}
 .config-checkbox {
   display: flex;
   align-items: center;
@@ -1397,6 +1479,9 @@ h3 {
   }
 }
 @media (max-width: 760px) {
+  .topbar {
+    padding: 0 12px;
+  }
   .sidebar-search {
     padding: 14px 10px;
   }
@@ -1412,6 +1497,8 @@ h3 {
   .tabs {
     padding: 0 18px;
     gap: 20px;
+    overflow-x: auto;
+    scrollbar-width: thin;
   }
   .overview {
     padding: 18px;
